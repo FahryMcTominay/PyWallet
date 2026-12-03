@@ -7,6 +7,11 @@ Alur tiga halaman dalam satu layar, mirip Kirim:
 
 Penandatanganan memakai SQLite lewat Vault sehingga selalu di thread utama; jaringan (kutipan, estimasi gas,
 kirim, tunggu blok) di thread terpisah. Password hanya disimpan di memori selama proses berjalan.
+
+Hubungan: pola dan pembantunya (plain, konstanta tunggu) dipinjam dari send_dialog.py; hitungan swap di swap.py dan tx.py.
+MainWindow (main_window.py) mengisi dan membuka isinya lewat SwapTab, yang dipasang HomePage (pages.py) sebagai tab ketiga.
+  SwapScreen = layar form swap tiga halaman (form -> tinjau -> status).
+  SwapTab    = tab Swap di menu bawah; menampung SwapScreen atau pesan singkat, dan ikut tergeser bersama tab lain.
 """
 from __future__ import annotations
 
@@ -39,7 +44,17 @@ from .token_dialogs import open_url
 from .widgets import PasswordField, copy_to_clipboard, label
 
 
+# === FITUR: Swap (tukar token) ===
+# Alur: (1) Form: pilih token jual + jumlah, token terima, slippage -> "Lihat harga".
+# (2) Thread kerja meminta kutipan harga ke kontrak DEX (prepare_swap) -> signal _prepared -> halaman Tinjau.
+# (3) Tinjau: kutipan, minimal diterima, biaya, peringatan harga; pengguna memasukkan master password -> _on_swap.
+# (4) Bila token belum diizinkan, kirim transaksi "approve" dulu (satu per satu, ditunggu masuk blok), lalu transaksi
+#     swap-nya. Tiap penandatanganan di thread utama, siaran jaringan di thread kerja. (5) Status: _poll sampai masuk blok.
 class SwapScreen(ScreenBase):
+    """Layar Swap tiga halaman (form, tinjau, status). `sent_hash` terisi setelah transaksi swap terkirim."""
+
+    # Signal = jembatan thread kerja -> thread utama (thread jaringan tidak boleh menyentuh widget). Tiap signal
+    # membawa nomor permintaan (`_rid`) agar hasil basi dibuang.
     _prepared = Signal(int, object)          # (id, SwapPlan | Exception)
     _step = Signal(int, str, object)         # (id, nama langkah, hasil | Exception)
     _receipt = Signal(int, object)           # (id, Receipt | None)
@@ -80,13 +95,14 @@ class SwapScreen(ScreenBase):
 
         self.pages = QStackedWidget()
         self.root.addWidget(self.pages)
-        self.pages.addWidget(self._build_form()) #menampilkan halaman form
-        self.pages.addWidget(self._build_review()) #menampilkan halaman tinjau
-        self.pages.addWidget(self._build_status()) #menampilkan halaman status
+        self.pages.addWidget(self._build_form())
+        self.pages.addWidget(self._build_review())
+        self.pages.addWidget(self._build_status())
         self._show_page(0)
 
     # ------------------------------------------------------------------
     def _show_page(self, index: int) -> None:
+        """Pindah halaman; hanya halaman aktif yang ikut menentukan tinggi layar."""
         for i in range(self.pages.count()):
             page = self.pages.widget(i)
             policy = page.sizePolicy()
@@ -105,6 +121,7 @@ class SwapScreen(ScreenBase):
         return not self.in_progress() and (amount is None or not amount.text().strip())
 
     def go_back(self) -> None:
+        """Dari halaman Tinjau kembali ke form (bila tidak sedang sibuk); selain itu tutup layar."""
         if self.pages.currentIndex() == 1 and not self._busy:
             self._rid += 1
             self._show_page(0)
@@ -112,12 +129,14 @@ class SwapScreen(ScreenBase):
         self.reject()
 
     def done(self, result: int) -> None:
+        """Saat layar ditutup: hentikan thread yang masih jalan (via _closing/_rid) dan hapus password dari memori."""
         self._closing = True
         self._rid += 1
         self._pw = ""
         super().done(result)
 
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
+        """Buat satu halaman kosong (wadah + tata letak vertikal) untuk dimasukkan ke QStackedWidget."""
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -125,12 +144,14 @@ class SwapScreen(ScreenBase):
         return host, lay
 
     def _emit(self, signal, *args) -> None:
+        """Pancarkan signal dengan aman; bila layar sudah ditutup, galat dari objek Qt yang hilang diabaikan."""
         try:
             signal.emit(*args)
         except RuntimeError:   # layar sudah ditutup
             pass
 
     def _run(self, fn) -> None:
+        """Jalankan `fn` di thread terpisah; saat tes (run_in_thread=False) dijalankan langsung."""
         if self.run_in_thread:
             threading.Thread(target=fn, daemon=True).start()
         else:
@@ -140,6 +161,7 @@ class SwapScreen(ScreenBase):
     # Halaman 0: form
     # ------------------------------------------------------------------
     def _build_form(self) -> QWidget:
+        """Susun halaman 0 (form): token jual, jumlah, token terima, slippage, dan tombol "Lihat harga"."""
         host, lay = self._page()
         lay.addWidget(label(f"Dari “{self.wallet.name}”  ·  {self.wallet.short_address}", "muted"))
 
@@ -149,7 +171,7 @@ class SwapScreen(ScreenBase):
         self.max_btn = button("Maks")
         self.slip_edit = QLineEdit(str(swap.DEFAULT_SLIPPAGE_BPS / 100).rstrip("0").rstrip("."))
         self.form_err = self.error_label()
-        self.next_btn = button("Lihat harga", "primary") #button lihat harga
+        self.next_btn = button("Lihat harga", "primary")
         cancel = button("Batal")
 
         if not self._sell_rows:
@@ -175,7 +197,7 @@ class SwapScreen(ScreenBase):
         lay.addWidget(label("Tukar", "small"))
         for r in self._sell_rows:
             net = NETWORKS[r.token.network]
-            self.sell_combo.addItem(f"{r.token.symbol} · {net.name}   —   saldo {format_amount(self._amt(r))}") #saldo yang tersedia
+            self.sell_combo.addItem(f"{r.token.symbol} · {net.name}   —   saldo {format_amount(self._amt(r))}")
         lay.addWidget(self.sell_combo)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -213,28 +235,32 @@ class SwapScreen(ScreenBase):
         lay.addWidget(self.form_err)
         lay.addLayout(self.button_row(cancel, self.next_btn))
 
-        self.sell_combo.currentIndexChanged.connect(self._sell_changed) 
-        self.amount_edit.textEdited.connect(lambda *_: setattr(self, "_max", False)) #ketika mengetik di amount_edit
-        self.amount_edit.returnPressed.connect(self.next_btn.click) 
-        self.max_btn.clicked.connect(self._fill_max) #button max diklik
-        cancel.clicked.connect(self.reject) #button cancel diklik
-        self.next_btn.clicked.connect(self._on_next) #button lihat harga diklik
+        self.sell_combo.currentIndexChanged.connect(self._sell_changed)
+        self.amount_edit.textEdited.connect(lambda *_: setattr(self, "_max", False))
+        self.amount_edit.returnPressed.connect(self.next_btn.click)
+        self.max_btn.clicked.connect(self._fill_max)
+        cancel.clicked.connect(self.reject)
+        self.next_btn.clicked.connect(self._on_next)
         self._sell_changed()
         return host
 
     @staticmethod
     def _amt(row: AssetRow) -> Decimal:
+        """Jumlah saldo baris aset; 0 bila belum diketahui."""
         return row.amount if row.amount is not None else Decimal(0)
 
     def _current_sell(self) -> AssetRow:
+        """Baris token yang akan dijual (pilihan di kotak "Tukar")."""
         return self._sell_rows[self.sell_combo.currentIndex()]
 
     def _current_buy(self) -> AssetRow | None:
+        """Baris token yang akan diterima, atau None bila belum ada pilihan."""
         i = self.buy_combo.currentIndex()
         opts = self._buy_options
         return opts[i] if 0 <= i < len(opts) else None
 
     def _sell_changed(self, *_args) -> None:
+        """Saat token jual berganti: perbarui saldo dan isi ulang pilihan token tujuan (tanpa token yang sama atau pasangan native<->WETH)."""
         sell = self._current_sell()
         net = NETWORKS[sell.token.network]
         self._max = False
@@ -267,11 +293,13 @@ class SwapScreen(ScreenBase):
     _buy_options: list[AssetRow] = []
 
     def _fill_max(self) -> None:
+        """Isi jumlah dengan seluruh saldo token jual dan tandai sebagai "maks"."""
         sell = self._current_sell()
         self.amount_edit.setText(plain(self._amt(sell)))
         self._max = True
 
     def _on_next(self) -> None:
+        """Tombol "Lihat harga": periksa jumlah, saldo, dan slippage; bila valid mulai minta kutipan (_start_prepare)."""
         if self._busy:
             return
         sell, buy = self._current_sell(), self._current_buy()
@@ -293,6 +321,7 @@ class SwapScreen(ScreenBase):
         self._start_prepare(sell.token, buy.token, amount, balance, bps)
 
     def _start_prepare(self, sell, buy, amount: int, balance: int, bps: int) -> None:
+        """Minta kutipan harga dan estimasi gas ke kontrak DEX di thread kerja; hasil kembali lewat signal _prepared."""
         self._busy = True
         self.next_btn.setEnabled(False)
         self.next_btn.setText("Mencari harga…")
@@ -304,6 +333,7 @@ class SwapScreen(ScreenBase):
         sender = self.wallet.address
 
         def work() -> None:
+            # Berjalan di thread kerja: hanya jaringan; jangan menyentuh widget atau database di sini.
             try:
                 result = swap.prepare_swap(rpc, net, provider, sell, buy, amount, sender, balance, bps)
             except Exception as exc:  # noqa: BLE001 - apa pun yang gagal ditampilkan sebagai pesan
@@ -313,6 +343,7 @@ class SwapScreen(ScreenBase):
         self._run(work)
 
     def _on_prepared(self, rid: int, result) -> None:
+        """Penerima hasil di thread utama: tampilkan galat, atau isi dan buka halaman Tinjau."""
         if rid != self._rid:
             return
         self._busy = False
@@ -341,6 +372,7 @@ class SwapScreen(ScreenBase):
     # Halaman 1: tinjau
     # ------------------------------------------------------------------
     def _build_review(self) -> QWidget:
+        """Susun halaman 1 (tinjau): kartu ringkasan, peringatan, kolom password, tombol "Tukar sekarang"."""
         host, lay = self._page()
         lay.addWidget(label("Tinjau swap", "heading"))
         self.summary_card = QWidget()
@@ -386,11 +418,11 @@ class SwapScreen(ScreenBase):
         lay.addWidget(self.review_err)
 
         back = button("Kembali")
-        self.swap_btn = button("Tukar sekarang", "primary") #tombol tukar sekarang
+        self.swap_btn = button("Tukar sekarang", "primary")
         lay.addLayout(self.button_row(back, self.swap_btn))
-        back.clicked.connect(self.go_back) #tombol kembali diklik
-        self.swap_btn.clicked.connect(self._on_swap) #tombol tukar sekarang diklik
-        self.pw_field.returnPressed.connect(self._on_swap) #tombol enter diklik
+        back.clicked.connect(self.go_back)
+        self.swap_btn.clicked.connect(self._on_swap)
+        self.pw_field.returnPressed.connect(self._on_swap)
         return host
 
     def summary_text(self) -> str:
@@ -402,6 +434,7 @@ class SwapScreen(ScreenBase):
         )
 
     def _render_review(self) -> None:
+        """Isi ringkasan dari rencana swap, hitung selisih terhadap harga pasar, susun peringatan, dan cek kecukupan saldo."""
         plan = self._plan
         if plan is None:
             return
@@ -484,6 +517,7 @@ class SwapScreen(ScreenBase):
     _funds_ok = False
 
     def _update_swap_enabled(self) -> None:
+        """Tombol Tukar menyala hanya bila saldo cukup, tidak sibuk, dan (bila perlu) konfirmasi selisih harga dicentang."""
         ok = self._funds_ok and not self._busy and (not self._need_confirm or self.confirm_box.isChecked())
         self.swap_btn.setEnabled(ok)
 
@@ -491,10 +525,12 @@ class SwapScreen(ScreenBase):
     # Eksekusi: [izin] -> swap
     # ------------------------------------------------------------------
     def _fail_review(self, msg: str) -> None:
+        """Tampilkan pesan galat merah di halaman Tinjau."""
         self.review_err.setText(msg)
         self.review_err.show()
 
     def _on_swap(self) -> None:
+        """Tombol Tukar: cek password, ambil ulang kutipan bila sudah basi, lalu mulai urutan [izin] -> swap."""
         plan = self._plan
         if plan is None or self._busy or not self.swap_btn.isEnabled():
             return
@@ -537,6 +573,7 @@ class SwapScreen(ScreenBase):
             self._start_swap_step()
 
     def _next_approval(self) -> None:
+        """Kirim transaksi izin (approve) berikutnya dari antrean, agar router DEX boleh memakai token jual."""
         plan = self._plan
         amount = self._approvals.pop(0)
         step = self._approval_total - len(self._approvals)
@@ -554,10 +591,12 @@ class SwapScreen(ScreenBase):
         )
 
     def _set_status(self, title: str, detail: str) -> None:
+        """Tulis judul dan keterangan di halaman Status."""
         self.status_title.setText(title)
         self.status_detail.setText(detail)
 
     def _start_swap_step(self) -> None:
+        """Langkah terakhir: siapkan dan tanda tangani transaksi swap-nya."""
         plan = self._plan
         self._set_status(
             "Mengirim swap…" if not self._approval_total else f"Langkah {self._approval_total + 1} dari {self._approval_total + 1}: mengirim swap…",
@@ -566,6 +605,7 @@ class SwapScreen(ScreenBase):
         self._prepare_call_step("swap_plan", plan.provider.router, plan.swap_calldata(), plan.swap_value())
 
     def _prepare_call_step(self, name: str, to: str, data: str, value: int) -> None:
+        """Di thread kerja, siapkan satu transaksi (nonce, gas) untuk `to`/`data`/`value`; hasil lewat signal _step."""
         rid = self._rid
         plan = self._plan
         net = NETWORKS[plan.network]
@@ -573,6 +613,7 @@ class SwapScreen(ScreenBase):
         sender = self.wallet.address
 
         def work() -> None:
+            # Thread kerja: siapkan transaksi (nonce, gas). Tanda tangannya nanti dibuat di thread utama (_on_step).
             try:
                 result = swap.prepare_call(rpc, net, sender, to, data, value)
             except Exception as exc:  # noqa: BLE001
@@ -582,6 +623,7 @@ class SwapScreen(ScreenBase):
         self._run(work)
 
     def _abort(self, msg: str, detail_tail: str = "") -> None:
+        """Hentikan proses karena galat: hapus password dari memori dan tampilkan pesan gagal di halaman Status."""
         self._busy = False
         self._pw = ""
         self.status_title.setStyleSheet(f"color: {theme.DANGER};")
@@ -590,9 +632,11 @@ class SwapScreen(ScreenBase):
         self._set_status_buttons(has_hash=False)
 
     def _msg(self, exc) -> str:
+        """Ubah galat menjadi kalimat untuk pengguna (galat tak dikenal diseragamkan)."""
         return str(exc) if isinstance(exc, (swap.SwapError, tx.TransferError)) and str(exc) else "Gagal menghubungi jaringan."
 
     def _sign(self, call: swap.CallPlan) -> tuple[str, str] | None:
+        """Tanda tangani transaksi dengan password tersimpan; gagal -> batalkan proses (_abort) dan kembalikan None."""
         try:
             return self.vault.sign_transfer(self.wallet.id, self._pw, call.tx_fields(tx.SPEED_NORMAL))
         except InvalidPassword:
@@ -602,8 +646,14 @@ class SwapScreen(ScreenBase):
         return None
 
     def _on_step(self, rid: int, name: str, result) -> None:
+        """Penerima semua hasil langkah (di thread utama): tanda tangan, siar, tunggu izin masuk blok, lalu lanjut ke langkah berikutnya."""
         if rid != self._rid:
             return
+        # Satu fungsi untuk semua langkah: `name` menunjukkan hasil siapa yang datang.
+        #   approve_plan / swap_plan -> transaksi sudah disiapkan: TANDA TANGAN di sini (thread utama, karena memakai
+        #                               SQLite lewat vault), lalu siarkan di thread kerja.
+        #   approve_done  -> izin sudah masuk blok: lanjut izin berikutnya atau langkah swap.
+        #   broadcasted   -> swap terkirim: catat ke riwayat lokal dan mulai pantau.
         plan = self._plan
         if name in ("approve_plan", "swap_plan"):
             if isinstance(result, Exception):
@@ -616,6 +666,7 @@ class SwapScreen(ScreenBase):
             net = NETWORKS[plan.network]
             rpc = self.service.rpc_for(net.key)
             if name == "approve_plan":
+                # Thread kerja: siarkan izin, lalu tunggu sampai masuk blok (swap baru boleh jalan setelah izin sah).
                 def work_a() -> None:
                     try:
                         h = tx.broadcast(rpc, raw)
@@ -630,6 +681,7 @@ class SwapScreen(ScreenBase):
 
                 self._run(work_a)
             else:
+                # Siapkan catatan riwayat lokal; baru disimpan (di thread utama) setelah siaran berhasil.
                 self._to_record = SentTx(
                     network=plan.network, tx_hash=tx_hash, wallet_address=self.wallet.address,
                     to_address=plan.provider.router, symbol=plan.sell.symbol, decimals=plan.sell.decimals,
@@ -689,6 +741,7 @@ class SwapScreen(ScreenBase):
     # Halaman 2: status
     # ------------------------------------------------------------------
     def _build_status(self) -> QWidget:
+        """Susun halaman 2 (status): judul, keterangan, hash transaksi, tombol salin/explorer/tutup."""
         host, lay = self._page()
         self.status_title = label("", "heading")
         self.status_detail = label("", "muted", wrap=True)
@@ -709,11 +762,13 @@ class SwapScreen(ScreenBase):
         return host
 
     def _set_status_buttons(self, has_hash: bool = False) -> None:
+        """Tampilkan tombol Salin hash/Explorer hanya bila hash transaksi sudah ada."""
         self.copy_hash_btn.setVisible(has_hash)
         self.explorer_btn.setVisible(has_hash)
         self.close_btn.setEnabled(True)
 
     def _poll(self, rid: int, tx_hash: str) -> None:
+        """Di thread kerja, cek berkala sampai swap masuk blok atau waktu habis."""
         rpc = self.service.rpc_for(self._tx_network)
         attempts = RECEIPT_POLL_ATTEMPTS if self.run_in_thread else 1
 
@@ -732,6 +787,7 @@ class SwapScreen(ScreenBase):
         self._run(work)
 
     def _on_receipt(self, rid: int, receipt) -> None:
+        """Penerima hasil pemantauan: perbarui status di database dan tulis hasil akhir (berhasil/gagal/menunggu)."""
         if rid != self._rid:
             return
         if receipt is not None and self.sent_hash:
@@ -753,6 +809,10 @@ class SwapScreen(ScreenBase):
             )
 
 
+# === FITUR: Swap sebagai tab yang ikut geser (SwapTab) ===
+# Berbeda dengan Kirim/Terima (layar yang menutupi halaman lewat ScreenHost), Swap adalah tab ketiga di menu bawah.
+# SwapTab hanyalah wadah: isinya diganti-ganti oleh MainWindow.sync_swap_tab antara pesan singkat dan SwapScreen
+# (embedded=True, tanpa tombol ←). Karena ia widget biasa di SlideStack, ia ikut tergeser bersama tab Wallet dan Profil.
 class SwapTab(QWidget):
     """Tab Swap di menu bawah: satu tempat yang isinya berganti antara form Swap dan pesan singkat.
 
@@ -773,6 +833,7 @@ class SwapTab(QWidget):
         self.show_message("Memuat saldo…")
 
     def _set_screen(self, screen: ScreenBase) -> None:
+        """Ganti isi tab dengan `screen`; layar lama dibersihkan diam-diam (password dihapus, sinyalnya diblokir)."""
         old, self.screen = self.screen, None   # lepaskan dulu: sinyal dari layar lama tidak boleh dianggap "selesai"
         if old is not None:
             old.blockSignals(True)             # done() memancarkan finished; di sini hanya pembersihan diam-diam
@@ -785,6 +846,7 @@ class SwapTab(QWidget):
         self._lay.addWidget(screen, 1)
 
     def show_message(self, text: str) -> None:
+        """Tampilkan pesan singkat (mis. "Memuat saldo...") sebagai ganti form."""
         screen = ScreenBase("Swap", self, embedded=True)
         screen.root.addWidget(label(text, "infobox", wrap=True))
         self.key = None
@@ -794,6 +856,7 @@ class SwapTab(QWidget):
         self, vault: Vault, service: PortfolioService, wallet: WalletRecord, rows: list[AssetRow],
         mode: str, run_in_thread: bool,
     ) -> None:
+        """Tampilkan form Swap untuk dompet & mode ini; `key` dicatat agar tahu form ini milik dompet/mode yang mana."""
         screen = SwapScreen(vault, service, wallet, rows, self, embedded=True)
         screen.run_in_thread = run_in_thread
         screen.finished.connect(lambda _code, s=screen: self._on_finished(s))
@@ -801,12 +864,14 @@ class SwapTab(QWidget):
         self._set_screen(screen)
 
     def _on_finished(self, screen: SwapScreen) -> None:
+        """Form selesai/dibatalkan: teruskan sinyal `finished(terkirim)` ke jendela utama (abaikan layar lama)."""
         if screen is not self.screen:
             return
         self.finished.emit(screen.sent_hash is not None)
 
     @property
     def sent_hash(self) -> str | None:
+        """Hash transaksi swap bila sudah terkirim, selain itu None."""
         return self.screen.sent_hash if isinstance(self.screen, SwapScreen) else None
 
     def can_replace(self) -> bool:

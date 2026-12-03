@@ -1,4 +1,8 @@
-"""Portofolio: gabungan saldo on-chain + harga, diurutkan, dan total dalam USD / IDR / ETH."""
+"""Portofolio: gabungan saldo on-chain + harga, diurutkan, dan total dalam USD / IDR / ETH.
+
+File ini 'merangkai' rpc.py (saldo), prices.py (harga), tokens.py (daftar token), dan history.py. Hasilnya satu
+objek Snapshot yang langsung dipakai layar lobi.
+"""
 from __future__ import annotations
 
 import time
@@ -20,6 +24,7 @@ ETH_PRICE_SYMBOL = "ETHUSDT"
 
 @dataclass(frozen=True)
 class AssetRow:
+    """Satu baris aset di lobi: token, jumlah yang dimiliki, dan harganya."""
     token: Token
     amount: Decimal | None          # None = gagal dimuat
     price_usd: float | None
@@ -27,10 +32,12 @@ class AssetRow:
 
     @property
     def has_balance(self) -> bool:
+        """True bila jumlah koin lebih dari 0."""
         return self.amount is not None and self.amount > 0
 
     @property
     def value_usd(self) -> float | None:
+        """Nilai aset dalam USD = jumlah x harga satuan; None bila salah satunya tidak diketahui."""
         if self.amount is None or self.price_usd is None:
             return None
         return float(self.amount) * self.price_usd
@@ -55,6 +62,7 @@ def sort_assets(rows: list[AssetRow]) -> list[AssetRow]:
 
 @dataclass
 class Snapshot:
+    """Potret keadaan dompet pada satu waktu: semua baris aset, kurs, dan galat. Berisi rumus total/konversi."""
     mode: str
     address: str
     rows: list[AssetRow]
@@ -80,16 +88,21 @@ class Snapshot:
 
     @property
     def has_holdings(self) -> bool:
+        """True bila ada aset yang saldonya lebih dari 0."""
         return any(r.has_balance for r in self.rows)
 
     def total_usd(self) -> float:
+        """Total semua aset dalam USD (aset tanpa harga dihitung 0)."""
         return sum(r.value_usd or 0.0 for r in self.rows)
 
     def has_unpriced_holdings(self) -> bool:
+        """True bila ada aset bersaldo yang harganya tidak diketahui (total sebenarnya lebih besar)."""
         return self.fiat_enabled and any(r.has_balance and r.price_usd is None for r in self.rows)
 
     def change_pct(self) -> float | None:
         """Perubahan 24 jam portofolio, ditimbang dengan nilai tiap aset."""
+        # Harga 24 jam lalu = nilai sekarang / (1 + persen/100). Jumlahkan 'sekarang' dan 'dulu' semua aset,
+        # lalu hitung persen perubahannya; aset bernilai besar otomatis lebih berpengaruh.
         now = prev = 0.0
         for r in self.rows:
             v = r.value_usd
@@ -100,6 +113,7 @@ class Snapshot:
         return (now / prev - 1) * 100 if prev > 0 else None
 
     def total_eth(self) -> Decimal | None:
+        """Total aset dinyatakan dalam ETH = total USD / harga 1 ETH (Decimal agar tidak ada galat pembulatan)."""
         if not self.eth_usd:
             return None
         return Decimal(str(self.total_usd())) / Decimal(str(self.eth_usd))
@@ -129,6 +143,7 @@ class Snapshot:
 
 
 class PortfolioService:
+    """Pengumpul data portofolio: membuat klien RPC tiap jaringan, layanan harga, dan layanan riwayat."""
     def __init__(self, http: HttpClient | None = None):
         self.http = http or UrllibClient()
         self.prices = PriceService(self.http)
@@ -136,15 +151,22 @@ class PortfolioService:
         self.history = HistoryService(self.http, self.rpc_for)
 
     def rpc_for(self, network: str) -> RpcClient:
+        """Klien RPC untuk jaringan tertentu (dipakai juga oleh tx.py dan swap.py)."""
         return self._rpc[network]
 
     def token_info(self, network: str, address: str):
         """Baca nama/simbol/desimal token dari blockchain (untuk fitur tambah token)."""
         return fetch_token_info(self._rpc[network], address)
 
+    # === FITUR: Total aset (saldo x harga, USD / IDR / ETH) ===
+    # Langkah: (1) tentukan token yang tampil (bawaan + kustom - yang disembunyikan); (2) ambil saldo tiap jaringan
+    # dan harga/kurs SECARA PARALEL (thread) agar cepat; (3) saldo mentah dibagi 10**desimal (mis. wei -> ETH);
+    # (4) cocokkan harga (Binance, lalu CoinGecko, lalu harga cadangan stablecoin); (5) bungkus jadi Snapshot.
+    # Kegagalan satu sumber hanya menambah catatan galat, tidak menghentikan seluruh pemuatan.
     def load(self, address: str, mode: str, custom_tokens: Sequence[Token] = (),
              hidden: Iterable[tuple[str, str]] = (),
              price_cache: dict[str, tuple[float, float | None, float]] | None = None) -> Snapshot:
+        """Muat saldo dan harga semua token untuk satu alamat pada satu mode (Mainnet/Testnet)."""
         tokens = tokens_for_mode(mode, custom_tokens, hidden)
         networks = active_networks(mode, custom_tokens, hidden)
         symbols = {t.price_symbol for t in tokens if t.price_symbol} | {ETH_PRICE_SYMBOL}
@@ -191,7 +213,7 @@ class PortfolioService:
         rows: list[AssetRow] = []
         for t in tokens:
             raw = balances.get(t.key)
-            amount = None if isinstance(raw, (RpcError, type(None))) else Decimal(raw).scaleb(-t.decimals)
+            amount = None if isinstance(raw, (RpcError, type(None))) else Decimal(raw).scaleb(-t.decimals)  # geser koma: raw / 10**decimals
             q = quotes.get(t.price_symbol) if t.price_symbol else None
             if q is None and t.custom and t.address:       # token kustom: harga menurut contract address
                 cp = custom_prices.get(t.network)

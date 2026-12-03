@@ -3,6 +3,8 @@
 Hanya menyimpan data milik aplikasi: pengaturan, wallet (nama, alamat, rahasia
 terenkripsi), token kustom, dan catatan transaksi yang dikirim dari aplikasi ini (`tx_log`).
 Saldo dan riwayat lengkap tetap berada di blockchain.
+
+File ini dipakai oleh vault.py, yang menjadi satu-satunya pintu membaca/menulis tabel-tabelnya.
 """
 from __future__ import annotations
 
@@ -15,8 +17,10 @@ SCHEMA_VERSION = 5
 
 
 class Database:
+    """Pembungkus koneksi SQLite: membuka file, menyiapkan tabel, dan menyimpan pengaturan sederhana (key -> value)."""
     def __init__(self, path: str | Path):
         self.path = str(path)
+        # Ditandai dulu apakah file baru: hanya file baru yang diberi izin akses 600 (khusus pemilik) di Linux/macOS.
         is_new = self.path == ":memory:" or not os.path.exists(self.path)
         self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
@@ -28,7 +32,13 @@ class Database:
             os.chmod(self.path, 0o600)
 
     def _migrate(self) -> None:
+        """Buat/ubah struktur tabel secara bertahap sampai versi terbaru.
+
+        Nomor versi disimpan di dalam file database (PRAGMA user_version), jadi database lama otomatis
+        dinaikkan tanpa menghapus datanya.
+        """
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        # Tiap blok `if version < N` hanya dijalankan sekali. v1: tabel pengaturan dan wallet (rahasia disimpan terenkripsi di secret_enc).
         if version < 1:
             self.conn.executescript(
                 """
@@ -117,10 +127,13 @@ class Database:
 
     # --- pengaturan -------------------------------------------------------
     def get_setting(self, key: str, default: str | None = None) -> str | None:
+        """Baca satu pengaturan; kembalikan `default` bila belum pernah disimpan."""
         row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
 
     def set_setting(self, key: str, value: str) -> None:
+        """Simpan satu pengaturan."""
+        # UPSERT: tambah baris baru, atau perbarui nilainya bila key sudah ada.
         with self.conn:
             self.conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) "
@@ -129,4 +142,5 @@ class Database:
             )
 
     def close(self) -> None:
+        """Tutup koneksi database."""
         self.conn.close()

@@ -1,3 +1,7 @@
+"""Lapisan data tanpa UI: format angka, daftar token/jaringan, pembacaan saldo (RPC palsu), harga, dan portofolio.
+
+Penting karena angka saldo dan harga yang salah langsung menyesatkan pengguna soal uangnya.
+"""
 from decimal import Decimal
 
 import pytest

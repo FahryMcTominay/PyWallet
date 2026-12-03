@@ -2,6 +2,8 @@
 
 Dipakai di halaman login/setup agar kesannya lebih ramah dan tidak kaku. Jika file font tidak
 ditemukan, tampilan otomatis memakai font sistem.
+
+`load_fonts` dipanggil sekali dari main.py; `login_stylesheet` dipakai halaman login (pages.py).
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ _loaded = False
 
 
 def load_fonts() -> bool:
+    """Mendaftarkan semua file .ttf di assets/fonts ke Qt; True bila minimal satu berhasil dimuat."""
     global _loaded
     ok = False
     for ttf in sorted((assets_dir() / "fonts").glob("*.ttf")):

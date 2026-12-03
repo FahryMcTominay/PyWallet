@@ -10,6 +10,9 @@ Alur satu swap (tanda tangan tetap di Vault, butuh master password):
   2. bila perlu izin    : `prepare_call` (approve) -> Vault.sign_transfer -> `tx.broadcast` -> `wait_receipt`
   3. `prepare_call`     : estimasi gas transaksi swap yang sebenarnya -> Vault.sign_transfer -> `tx.broadcast`
 Memakai jumlah masukan pasti (exactInputSingle) dengan batas minimum penerimaan (slippage) dan batas waktu.
+
+Dipakai oleh UI swap. Memakai rpc.py (bicara ke kontrak DEX), tx.py (biaya gas, siaran), dan vault.py (tanda tangan).
+Perbandingan dengan harga pasar memakai harga dari prices.py, yang diteruskan oleh UI.
 """
 from __future__ import annotations
 
@@ -43,7 +46,9 @@ RECEIPT_WAIT_ATTEMPTS = 60
 RECEIPT_WAIT_SECONDS = 3.0
 
 
+# Slippage dihitung dalam 'basis poin' (bps): 100 bps = 1%. Jadi 50 bps = 0,5%.
 def _sel(signature: str) -> str:
+    """Selector fungsi kontrak = 4 byte pertama hash keccak dari tanda tangan fungsinya (cara kontrak mengenali fungsi mana yang dipanggil)."""
     return keccak(text=signature)[:4].hex()
 
 
@@ -61,6 +66,7 @@ class SwapError(Exception):
 
 @dataclass(frozen=True)
 class DexProvider:
+    """Data satu DEX di satu jaringan: alamat kontrak router (penukar), quoter (penghitung harga), dan WETH."""
     key: str
     name: str
     network: str
@@ -115,6 +121,10 @@ def swap_networks(networks: tuple[str, ...]) -> tuple[str, ...]:
 # --------------------------------------------------------------------------
 # Validasi & encoding
 # --------------------------------------------------------------------------
+# === FITUR: Swap token - slippage ===
+# Slippage = toleransi pergeseran harga antara saat kutipan dan saat transaksi diproses. Jumlah minimum yang
+# diterima = kutipan x (1 - slippage). Bila hasil sebenarnya lebih kecil dari batas itu, kontrak membatalkan
+# swap (uang tidak berpindah, hanya gas terpotong). Terlalu kecil -> sering gagal; terlalu besar -> rawan rugi.
 def parse_slippage(text: str) -> int:
     """Teks persen (mis. '0,5' atau '1') -> basis poin (50, 100)."""
     raw = (text or "").strip().replace("%", "").replace(" ", "").replace(",", ".")
@@ -132,10 +142,12 @@ def parse_slippage(text: str) -> int:
 
 
 def min_out_for(amount_out: int, slippage_bps: int) -> int:
+    """Jumlah minimum yang boleh diterima: kutipan dikurangi slippage (10_000 bps = 100%). Pembagian bulat '//' membulatkan ke bawah (aman)."""
     return amount_out * (10_000 - slippage_bps) // 10_000
 
 
 def _addr(value: str) -> str:
+    """Ubah alamat ke format checksum (dibutuhkan library encode)."""
     return to_checksum_address(value)
 
 
@@ -145,10 +157,12 @@ def encode_quote(token_in: str, token_out: str, amount_in: int, fee: int) -> str
 
 
 def encode_allowance(owner: str, spender: str) -> str:
+    """Data panggilan allowance(pemilik, pihak): 'berapa token milik pemilik yang boleh diambil oleh pihak itu?'"""
     return "0x" + SEL_ALLOWANCE + encode(["address", "address"], [_addr(owner), _addr(spender)]).hex()
 
 
 def encode_approve(spender: str, amount: int) -> str:
+    """Data panggilan approve(pihak, jumlah): memberi izin router mengambil sejumlah token dari dompet kita."""
     return "0x" + SEL_APPROVE + encode(["address", "uint256"], [_addr(spender), amount]).hex()
 
 
@@ -157,11 +171,14 @@ def encode_swap(
     recipient: str, unwrap_native_out: bool, deadline: int,
 ) -> str:
     """multicall(deadline, [exactInputSingle, (unwrapWETH9)]). Bila keluaran koin native, WETH diterima router lalu dibuka."""
+    # Router tidak bisa mengirim ETH langsung dari kolam; ia menerima WETH (ETH versi token) dulu, lalu 'membuka'
+    # (unwrap) menjadi ETH untuk kita. ADDRESS_THIS = tanda 'penerimanya router sendiri' pada tahap pertama.
     swap_recipient = ADDRESS_THIS if unwrap_native_out else _addr(recipient)
     swap_call = bytes.fromhex(SEL_SWAP) + encode(
         ["(address,address,uint24,address,uint256,uint256,uint160)"],
         [(_addr(token_in), _addr(token_out), fee, swap_recipient, amount_in, min_out, 0)],
     )
+    # multicall menjalankan beberapa langkah dalam SATU transaksi: bila satu gagal, semuanya dibatalkan.
     calls = [swap_call]
     if unwrap_native_out:
         calls.append(bytes.fromhex(SEL_UNWRAP) + encode(["uint256", "address"], [min_out, _addr(recipient)]))
@@ -171,8 +188,12 @@ def encode_swap(
 # --------------------------------------------------------------------------
 # Kutipan harga
 # --------------------------------------------------------------------------
+# === FITUR: Swap token - kutipan harga ===
+# Kolam likuiditas yang sama bisa ada dengan beberapa 'fee tier' (0,05%, 0,3%, 1%, ...). Aplikasi menanyakan
+# kutipan ke SEMUA tier lewat quoter (simulasi tanpa biaya, hanya eth_call) lalu memilih yang memberi hasil terbanyak.
 @dataclass(frozen=True)
 class Quote:
+    """Hasil kutipan: fee tier terpilih, jumlah token yang akan diterima, dan estimasi gas."""
     fee: int                 # fee tier pool terpilih
     amount_out: int          # satuan terkecil token tujuan
     gas_estimate: int        # estimasi gas bagian pool (belum termasuk overhead router)
@@ -220,6 +241,7 @@ def swap_tokens(provider: DexProvider, sell: Token, buy: Token) -> tuple[str, st
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SwapPlan:
+    """'Rencana' swap hasil prepare_swap: kutipan, saldo, izin (allowance), dan biaya gas, siap ditampilkan untuk konfirmasi."""
     provider: DexProvider
     network: str
     sell: Token
@@ -240,14 +262,17 @@ class SwapPlan:
 
     @property
     def min_out(self) -> int:
+        """Batas minimum penerimaan setelah slippage."""
         return min_out_for(self.quote.amount_out, self.slippage_bps)
 
     @property
     def needs_approval(self) -> bool:
+        """True bila router belum diizinkan mengambil token jual sebanyak ini (koin native tidak perlu izin)."""
         return not self.sell.is_native and self.allowance < self.amount_in
 
     @property
     def unwrap_native_out(self) -> bool:
+        """True bila token tujuan koin native (ETH), sehingga WETH hasil swap harus dibuka (unwrap)."""
         return self.buy.is_native
 
     @property
@@ -258,6 +283,7 @@ class SwapPlan:
         return got / sold if sold else Decimal(0)
 
     def est_gas(self) -> int:
+        """Perkiraan total gas untuk tampilan (kolam + router, ditambah approve bila perlu)."""
         gas = self.quote.gas_estimate + ROUTER_GAS_OVERHEAD
         return gas + (APPROVE_GAS_ESTIMATE if self.needs_approval else 0)
 
@@ -265,6 +291,7 @@ class SwapPlan:
         return self.est_gas() * self.fees[speed].max_fee_per_gas
 
     def check_funds(self, speed: str = tx.SPEED_NORMAL) -> None:
+        """Lempar SwapError bila saldo token jual atau saldo native (untuk gas) tidak cukup."""
         if self.amount_in > self.balance:
             raise SwapError(f"Saldo {self.sell.symbol} tidak cukup.")
         fee = self.est_fee_wei(speed)
@@ -277,18 +304,28 @@ class SwapPlan:
             )
 
     def swap_calldata(self, deadline: int | None = None) -> str:
+        """Data transaksi swap. Batas waktu (deadline) bawaan 20 menit dari sekarang; lewat itu kontrak menolak."""
         return encode_swap(
             self.provider, self.token_in, self.token_out, self.quote.fee, self.amount_in, self.min_out,
             self.sender, self.unwrap_native_out, deadline if deadline is not None else int(time.time()) + DEADLINE_SECONDS,
         )
 
     def swap_value(self) -> int:
+        """Jumlah ETH yang dikirim bersama transaksi: sebesar jumlah jual bila menjual ETH, selain itu 0."""
         return self.amount_in if self.sell.is_native else 0
 
     def approve_calldata(self) -> str:
+        """Data transaksi approve."""
+        # === FITUR: Swap token - approve (izin token) ===
+        # Router DEX tidak boleh mengambil token kita tanpa izin. Langkah approve memberi izin SEBESAR jumlah swap
+        # saja (bukan 'tak terbatas'), supaya bila kontrak bermasalah kelak, saldo lain tetap aman.
         return encode_approve(self.provider.router, self.amount_in)      # izin sebesar jumlah ini saja, bukan tak terbatas
 
 
+# === FITUR: Swap token - perbandingan dengan harga pasar ===
+# Nilai USD yang dijual dibandingkan nilai USD yang akan diterima (memakai harga bursa dari prices.py).
+# Selisih wajar kecil (fee pool). Selisih besar = tanda bahaya (kolam tipis / token tiruan), sehingga UI memberi
+# peringatan (DEVIATION_NOTE_PCT / DEVIATION_WARN_PCT) dan meminta centang konfirmasi.
 def market_deviation_pct(sell_units: Decimal, sell_price: float | None, buy_units: Decimal, buy_price: float | None) -> float | None:
     """Berapa persen hasil kutipan LEBIH SEDIKIT daripada harga pasar (negatif = lebih baik). None bila harga tak ada.
 
@@ -296,16 +333,19 @@ def market_deviation_pct(sell_units: Decimal, sell_price: float | None, buy_unit
     tidak wajar (token palsu, kolam yang dimanipulasi)."""
     if not sell_price or not buy_price or sell_units <= 0:
         return None
+    # fair = nilai jual menurut harga pasar; got = nilai yang diterima. Rumus: (1 - got/fair) x 100%.
     fair = float(sell_units) * sell_price
     got = float(buy_units) * buy_price
     return (1 - got / fair) * 100
 
 
 def needs_allowance_reset(token: Token, allowance: int) -> bool:
+    """True bila token jenis USDT yang masih punya izin lama: izin harus di-nol-kan dulu sebelum di-approve ulang."""
     return allowance > 0 and (token.address or "").lower() in RESET_ALLOWANCE_TOKENS
 
 
 def friendly_swap_error(exc: Exception) -> str:
+    """Terjemahkan galat kontrak DEX (mis. 'STF', 'Too little received') ke bahasa yang mudah dipahami."""
     msg = str(exc).lower()
     if "too little received" in msg or "stf" in msg or "slippage" in msg:
         return "Harga bergeser melebihi batas slippage. Coba lagi atau naikkan slippage."
@@ -316,6 +356,10 @@ def friendly_swap_error(exc: Exception) -> str:
     return tx.friendly_rpc_error(exc)
 
 
+# === FITUR: Swap token - menyiapkan penukaran ===
+# Satu paket permintaan ke jaringan: kutipan semua fee tier, allowance, chain ID, data biaya gas, dan saldo native.
+# Dari situ dipilih kutipan terbaik, dicek apakah perlu approve, dan dicek saldo cukup. Penukaran sebenarnya
+# terjadi setelah pengguna mengonfirmasi: (approve bila perlu) -> tanda tangan -> siarkan -> tunggu struk.
 def prepare_swap(
     rpc: RpcClient,
     network: Network,
@@ -407,6 +451,7 @@ def prepare_swap(
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class CallPlan:
+    """'Rencana' satu transaksi panggilan kontrak (approve atau swap) lengkap dengan nonce dan biaya gas."""
     network: str
     to: str
     data: str
@@ -424,10 +469,12 @@ class CallPlan:
         return self.gas_limit * self.fees[speed].max_fee_per_gas
 
     def check_funds(self, speed: str) -> None:
+        """Pastikan saldo native cukup untuk nilai kirim ditambah biaya gas maksimum."""
         if self.value + self.fee_wei(speed) > self.native_balance:
             raise SwapError("Saldo koin native tidak cukup untuk jumlah dan biaya gas transaksi ini.")
 
     def tx_fields(self, speed: str) -> dict:
+        """Bidang transaksi siap ditandatangani (sama bentuknya dengan tx.TransferPlan)."""
         fee = self.fees[speed]
         fields: dict = {
             "chainId": self.chain_id, "nonce": self.nonce, "gas": self.gas_limit,
@@ -485,6 +532,7 @@ def prepare_call(
         raise SwapError("Estimasi gas gagal.")
     plan = CallPlan(
         network=network.key, to=to, data=data, value=value, sender=sender, nonce=nonce,
+        # Gas limit = estimasi + 25% ruang aman, karena kondisi kolam bisa sedikit berubah sebelum transaksi diproses.
         gas_limit=tx._scale(gas, 1.25), eip1559=eip1559, fees=fees, chain_id=chain_id,
         native_balance=_int(native_r) or 0,
     )
@@ -496,6 +544,7 @@ def wait_receipt(
     rpc: RpcClient, tx_hash: str, attempts: int = RECEIPT_WAIT_ATTEMPTS, delay: float = RECEIPT_WAIT_SECONDS,
     sleep: Callable[[float], None] = time.sleep, cancelled: Callable[[], bool] = lambda: False,
 ) -> tx.Receipt | None:
+    """Tunggu (polling tiap beberapa detik) sampai transaksi masuk blok; None bila waktu habis atau dibatalkan pengguna."""
     for i in range(attempts):
         if cancelled():
             return None

@@ -1,3 +1,7 @@
+"""Vault (brankas wallet): master password, buat/impor/ganti nama/hapus wallet, lihat seed, dan jeda 5 menit.
+
+Penting karena di sinilah kunci rahasia disimpan terenkripsi; kesalahan di sini bisa membocorkan atau menghilangkan dana.
+"""
 import sqlite3
 
 import pytest
@@ -26,6 +30,8 @@ PW = "kata-sandi-kuat-123"
 
 
 class Clock:
+    """Jam palsu yang bisa dimajukan manual, agar tes jeda 5 menit tidak perlu menunggu sungguhan."""
+
     def __init__(self, t=1_000_000.0):
         self.t = t
 
@@ -35,11 +41,13 @@ class Clock:
 
 @pytest.fixture
 def clock():
+    """Jam palsu baru untuk tiap tes."""
     return Clock()
 
 
 @pytest.fixture
 def vault(tmp_path, clock):
+    """Vault baru di database sementara, master password sudah dipasang (KDF dibuat ringan agar tes cepat)."""
     v = Vault(Database(tmp_path / "t.db"), clock=clock)
     v.setup_master_password(PW, kdf=FAST_KDF)
     return v

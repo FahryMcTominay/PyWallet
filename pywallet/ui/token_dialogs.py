@@ -1,4 +1,7 @@
-"""Dialog token: tambah lewat contract address, dan lihat detail (termasuk contract address) sebuah token."""
+"""Dialog token: tambah lewat contract address, dan lihat detail (termasuk contract address) sebuah token.
+
+Dibuka dari halaman utama (pages.py). Data token dibaca lewat rpc.py/portfolio.py dan disimpan oleh vault.py.
+"""
 from __future__ import annotations
 
 import threading
@@ -19,11 +22,13 @@ from .widgets import TokenIcon, copy_to_clipboard, label, styled
 
 
 def explorer_token_url(network: str, address: str) -> str:
+    """Alamat web halaman token di explorer jaringan itu; kosong bila jaringan tidak punya explorer."""
     base = NETWORKS[network].explorer
     return f"{base}/token/{address}" if base else ""
 
 
 def open_url(url: str) -> None:
+    """Membuka URL di browser bawaan sistem (diabaikan bila kosong)."""
     if url:
         QDesktopServices.openUrl(QUrl(url))
 
@@ -31,7 +36,14 @@ def open_url(url: str) -> None:
 # ==========================================================================
 # Tambah token
 # ==========================================================================
+# === FITUR: Tambah token lewat contract address ===
+# Alur dua langkah: (1) "Periksa": nama/simbol/desimal dibaca dari blockchain, hasilnya ditampilkan sebagai pratinjau;
+# (2) "Tambahkan": setelah pengguna mencentang konfirmasi, token disimpan. Ada peringatan bila simbolnya mirip token
+# bawaan (kemungkinan token palsu), dan token bawaan yang pernah disembunyikan bisa dimunculkan lagi.
 class AddTokenDialog(ScreenBase):
+    """Layar "Tambah Token": pengguna menempel contract address, lalu memeriksa dan menambahkannya."""
+
+    # sinyal untuk membawa hasil dari thread kerja ke tampilan
     _fetched = Signal(int, object)   # (id permintaan, TokenInfo atau Exception)
 
     def __init__(self, vault: Vault, service: PortfolioService, mode: str, parent: QWidget | None = None):
@@ -42,7 +54,7 @@ class AddTokenDialog(ScreenBase):
         self.run_in_thread = True            # tes mematikannya agar tidak perlu menunggu thread
         self._info: TokenInfo | None = None
         self._restore: Token | None = None     # token bawaan yang tadinya disembunyikan dan sekarang ditampilkan lagi
-        self._rid = 0
+        self._rid = 0                          # nomor permintaan terakhir; hasil bernomor lain sudah basi
         self._networks = networks_for_mode(mode)
         self._network = self._networks[0].key
         self._fetched.connect(self._on_fetched)
@@ -57,6 +69,7 @@ class AddTokenDialog(ScreenBase):
 
         self.root.addWidget(label("Jaringan", "small"))
         self.net_buttons: dict[str, object] = {}
+        # Tombol pilihan jaringan hanya muncul bila mode punya lebih dari satu jaringan (mis. mode Mainnet).
         if len(self._networks) > 1:
             seg = QHBoxLayout()
             seg.setSpacing(8)
@@ -123,16 +136,19 @@ class AddTokenDialog(ScreenBase):
 
     # --- helper ---------------------------------------------------------------------------------
     def explorer_url(self) -> str:
+        """URL explorer untuk alamat yang sedang diketik; kosong bila alamatnya belum valid."""
         try:
             return explorer_token_url(self._network, normalize_contract_address(self.addr_edit.text()))
         except InvalidContractAddress:
             return ""
 
     def _set_network(self, key: str) -> None:
+        """Ganti jaringan target; pratinjau lama dibuang karena token itu milik jaringan sebelumnya."""
         self._network = key
         self._reset_preview()
 
     def _reset_preview(self, *_args) -> None:
+        """Mengembalikan dialog ke keadaan awal setiap alamat/jaringan berubah (tombol Tambahkan kembali mati)."""
         self._rid += 1                      # hasil permintaan lama diabaikan
         self._info = None
         self._restore = None
@@ -146,10 +162,13 @@ class AddTokenDialog(ScreenBase):
         self._refresh()
 
     def _refresh(self, *_args) -> None:
+        """Menyalakan/mematikan tombol Tambahkan sesuai kesiapan."""
+        # Tombol Tambahkan aktif hanya jika info token sudah ada DAN (pengguna mencentang konfirmasi ATAU ini pemulihan token bawaan).
         self.add_btn.setEnabled(self._info is not None and (self._restore is not None or self.confirm.isChecked()))
 
     # --- langkah 1: periksa ---------------------------------------------------------------------
     def check(self) -> None:
+        """Validasi alamat, cek duplikat, lalu ambil info token dari blockchain di thread kerja."""
         self._reset_preview()
         try:
             address = normalize_contract_address(self.addr_edit.text())
@@ -173,6 +192,7 @@ class AddTokenDialog(ScreenBase):
         rid, network = self._rid, self._network
 
         def work() -> None:
+            """Thread kerja: pembacaan jaringan bisa lambat, jadi tidak boleh di thread tampilan."""
             try:
                 result = self.service.token_info(network, address)
             except Exception as exc:  # noqa: BLE001 - apa pun yang gagal ditampilkan sebagai pesan
@@ -188,6 +208,7 @@ class AddTokenDialog(ScreenBase):
             work()
 
     def _on_fetched(self, rid: int, result) -> None:
+        """Menampilkan pratinjau token (atau pesan galat) setelah info selesai dibaca."""
         if rid != self._rid:
             return
         self.check_btn.setEnabled(True)
@@ -203,6 +224,7 @@ class AddTokenDialog(ScreenBase):
             f"Jaringan: {net.name}\nAlamat: {result.address}"
         )
         self.preview.show()
+        # Token palsu sering meniru simbol token terkenal; cari token bawaan bersimbol sama tetapi beralamat beda.
         lookalike = [
             t for t in TOKENS[self._network]
             if t.symbol.lower() == result.symbol.lower() and (t.address or "") != result.address
@@ -225,6 +247,7 @@ class AddTokenDialog(ScreenBase):
 
     # --- langkah 2: tambahkan -------------------------------------------------------------------
     def _add(self) -> None:
+        """Langkah 2: simpan token (atau tampilkan lagi token bawaan yang disembunyikan) lalu tutup dialog."""
         if not self.add_btn.isEnabled() or self._info is None:
             return
         info = self._info
@@ -246,7 +269,13 @@ class AddTokenDialog(ScreenBase):
 # ==========================================================================
 # Detail token (termasuk contract address)
 # ==========================================================================
+# === FITUR: Detail token ===
+# Menampilkan logo, saldo, desimal, jaringan, dan contract address token (bisa disalin / dibuka di explorer).
+# Koin bawaan jaringan (mis. ETH) tidak punya contract address. Token lain bisa dihapus (kustom) atau disembunyikan (bawaan),
+# dengan konfirmasi dulu; saldo di blockchain tidak terpengaruh.
 class TokenDetailDialog(ScreenBase):
+    """Layar detail satu token; `removed` bernilai True bila pengguna memilih menghapus/menyembunyikannya."""
+
     def __init__(self, row: AssetRow, parent: QWidget | None = None):
         super().__init__("Detail Token", parent)
         self.token = row.token
@@ -274,11 +303,11 @@ class TokenDetailDialog(ScreenBase):
             r.addWidget(styled(label(value), theme.TEXT_STRONG, 13, 600))
             self.root.addLayout(r)
 
-        self.addr_label = None
+        self.addr_label = None          # tetap None untuk koin native (tidak ada alamat untuk ditampilkan)
         close = button("Tutup")
         close.clicked.connect(self.accept)
 
-        if t.is_native:
+        if t.is_native:       # koin native: tampilkan penjelasan lalu selesai; tidak ada salin/hapus
             self.root.addWidget(
                 label(
                     f"{t.symbol} adalah koin bawaan jaringan {net.name}, jadi tidak punya contract address. "
@@ -314,6 +343,7 @@ class TokenDetailDialog(ScreenBase):
         self.remove_btn.clicked.connect(self._ask_remove)
         self.root.addLayout(self.button_row(copy_btn, self.explorer_btn))
         self.root.addLayout(self.button_row(self.remove_btn))
+        # Kotak konfirmasi disiapkan tersembunyi; baru tampil setelah tombol hapus ditekan (lihat _ask_remove).
         self.confirm_box = QWidget()
         cl = QVBoxLayout(self.confirm_box)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -337,15 +367,18 @@ class TokenDetailDialog(ScreenBase):
         self.root.addLayout(self.button_row(close))
 
     def _ask_remove(self) -> None:
+        """Tombol hapus ditekan: ganti tombol dengan kotak konfirmasi."""
         self.remove_btn.hide()
         self.confirm_box.show()
         self.adjustSize()
 
     def _cancel_remove(self) -> None:
+        """Batal: kembalikan tombol hapus."""
         self.confirm_box.hide()
         self.remove_btn.show()
         self.adjustSize()
 
     def _do_remove(self) -> None:
+        """Konfirmasi diterima: tandai `removed`; penghapusan sebenarnya dilakukan pemanggil setelah dialog ditutup."""
         self.removed = True
         self.accept()

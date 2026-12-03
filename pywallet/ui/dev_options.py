@@ -2,6 +2,8 @@
 
 Setiap key disimpan di database lokal (bukan rahasia wallet; tidak bisa menggerakkan dana) dan hanya dikirim ke
 layanan yang bersangkutan. Menambah layanan baru cukup menambah satu `ApiKeySection` di `DevOptionsScreen`.
+
+Key disimpan/dibaca lewat vault.py; halaman ini dibuka dari menu Profil (pages.py).
 """
 from __future__ import annotations
 
@@ -16,6 +18,9 @@ from .dialogs import ScreenBase, button
 from .widgets import PasswordField, label
 
 
+# === FITUR: Opsi Pengembang & API key ===
+# Pengguna boleh memasang API key gratis (Blockscout untuk riwayat, CoinGecko untuk harga token kustom)
+# supaya permintaan tidak kena batas (galat 429) pada API publik. Tanpa key aplikasi tetap jalan.
 class ApiKeySection(QWidget):
     """Satu kartu: judul, penjelasan, kolom key, status, tombol Hapus/Simpan."""
 
@@ -30,12 +35,13 @@ class ApiKeySection(QWidget):
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setObjectName("apiSection")
+        self.setObjectName("apiSection")      # nama ini dipakai selektor QSS di bawah agar gaya kartu tidak bocor ke widget lain
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
             f"QWidget#apiSection {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 12px; }}"
             "QWidget#apiSection QLabel { background: transparent; }"
         )
+        # getter/setter = fungsi baca/tulis key di vault; on_changed dipanggil setelah key berubah
         self._get, self._set, self._on_changed = getter, setter, on_changed
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -59,11 +65,13 @@ class ApiKeySection(QWidget):
         self._refresh()
 
     def _refresh(self, note: str = "") -> None:
+        """Memperbarui teks status dan menampilkan tombol Hapus hanya bila sudah ada key."""
         has = bool(self._get())
         self.state.setText(note or ("Key terpasang." if has else "Belum ada key."))
         self.remove_btn.setVisible(has)
 
     def save(self) -> None:
+        """Menyimpan key yang diketik; teks galat dari vault (mis. format salah) ditampilkan di kartu."""
         try:
             self._set(self.field.text())
         except VaultError as exc:
@@ -75,6 +83,7 @@ class ApiKeySection(QWidget):
         self._on_changed()
 
     def remove(self) -> None:
+        """Menghapus key tersimpan (menyetel ke None)."""
         self._set(None)
         ScreenBase.show_error(self.err, "")
         self.field.clear()
@@ -83,6 +92,8 @@ class ApiKeySection(QWidget):
 
 
 class DevOptionsScreen(ScreenBase):
+    """Layar Opsi Pengembang: berisi satu kartu per layanan (Blockscout dan CoinGecko)."""
+
     def __init__(self, vault: Vault, parent: QWidget | None = None):
         super().__init__("Opsi Pengembang", parent)
         self.vault = vault
@@ -120,4 +131,6 @@ class DevOptionsScreen(ScreenBase):
         self.root.addWidget(self.coingecko)
 
     def _coingecko_changed(self) -> None:
+        """Dipanggil kartu CoinGecko setelah key berubah."""
+        # Menandai bahwa pemanggil (halaman utama) perlu memuat ulang harga setelah layar ditutup.
         self.prices_changed = True

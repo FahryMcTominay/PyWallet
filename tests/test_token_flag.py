@@ -13,6 +13,7 @@ ADDR = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
 @pytest.fixture
 def flag_off(monkeypatch):
+    """Mematikan daftar token diperluas selama satu tes (otomatis dipulihkan oleh monkeypatch)."""
     monkeypatch.setattr(config, "EXTENDED_TOKEN_LIST", False)
 
 

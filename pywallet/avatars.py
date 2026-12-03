@@ -27,17 +27,24 @@ class AvatarError(Exception):
 
 
 class AvatarStore:
+    """Pengelola folder foto profil: menyimpan hasil impor, mencari file, dan menghapusnya."""
     def __init__(self, directory: str | Path):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def path(self, filename: str | None) -> Path | None:
+        """Lokasi file avatar bila nama file sah dan filenya ada; selain itu None (nama aneh ditolak demi keamanan)."""
         if not filename or not _NAME_RE.match(filename):
             return None
         p = self.dir / filename
         return p if p.is_file() else None
 
+    # === FITUR: Foto profil kustom ===
+    # Langkah: cek ukuran file dan resolusi (cegah file raksasa) -> baca gambar -> potong persegi dari tengah ->
+    # kecilkan ke 256x256 -> simpan sebagai PNG dengan nama acak di folder aplikasi. Yang dicatat di database
+    # hanya nama file itu.
     def import_image(self, wallet_id: int, source: str | Path) -> str:
+        """Buat foto profil dari gambar pilihan pengguna dan kembalikan nama file hasilnya."""
         source = Path(source)
         try:
             size = source.stat().st_size
@@ -69,6 +76,7 @@ class AvatarStore:
         return filename
 
     def remove(self, filename: str | None) -> None:
+        """Hapus file avatar lama (galat saat menghapus diabaikan; bukan masalah penting)."""
         p = self.path(filename)
         if p is not None:
             try:

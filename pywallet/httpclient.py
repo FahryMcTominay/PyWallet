@@ -1,4 +1,7 @@
-"""Klien HTTP JSON minimal (stdlib saja) agar mudah diganti dengan versi palsu saat tes."""
+"""Klien HTTP JSON minimal (stdlib saja) agar mudah diganti dengan versi palsu saat tes.
+
+Semua permintaan internet aplikasi (rpc.py, prices.py, history.py, swap.py) lewat file ini.
+"""
 from __future__ import annotations
 
 import json
@@ -17,19 +20,23 @@ class HttpError(Exception):
 
 
 class HttpClient(Protocol):
+    """Kerangka 'apa saja yang harus bisa dilakukan klien HTTP'; versi palsu untuk tes cukup mengikuti ini."""
     def get_json(self, url: str, params: dict[str, str] | None = None, timeout: float = 8.0) -> Any: ...
     def post_json(self, url: str, payload: Any, timeout: float = 8.0) -> Any: ...
 
 
 class UrllibClient:
+    """Klien HTTP asli berbasis urllib bawaan Python."""
     _HEADERS = {
         "User-Agent": f"PyWallet/{APP_VERSION}",
         "Accept": "application/json",
     }
 
     def _send(self, req: urllib.request.Request, timeout: float) -> Any:
+        """Kirim permintaan lalu ubah jawabannya dari JSON; semua kegagalan dijadikan HttpError."""
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                # Baca 1 byte lebih dari batas: bila kena, berarti respons kebesaran (cegah server nakal membanjiri memori).
                 body = resp.read(MAX_RESPONSE_BYTES + 1)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise HttpError(f"{req.full_url}: {exc}") from exc

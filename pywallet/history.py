@@ -7,6 +7,8 @@ Sumber data:
   * Tabel lokal `tx_log`: transaksi yang baru dikirim dari aplikasi tampil langsung sebagai "menunggu",
     sebelum explorer sempat mengindeksnya.
 Data explorer diperlakukan sebagai input yang tidak dipercaya: setiap bidang divalidasi, bukan diasumsikan.
+
+Dipakai oleh portfolio.py (HistoryService) dan layar riwayat; catatan lokal berasal dari vault.py, status dicek lewat tx.py.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ ST_SUCCESS, ST_FAILED, ST_PENDING = "success", "failed", "pending"
 
 @dataclass(frozen=True)
 class HistoryItem:
+    """Satu baris riwayat siap tampil (jumlah, arah, lawan transaksi, status)."""
     network: str
     tx_hash: str
     timestamp: int
@@ -47,6 +50,7 @@ class HistoryItem:
 
 @dataclass
 class HistoryResult:
+    """Hasil pemuatan riwayat: daftar item, pesan galat, dan pembaruan status untuk disimpan ke database."""
     items: list[HistoryItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     hidden_zero: int = 0           # transfer token bernilai nol yang disembunyikan
@@ -54,6 +58,7 @@ class HistoryResult:
 
 
 def _int(value: Any, default: int = 0) -> int:
+    """Ubah nilai dari explorer menjadi int dengan aman (data luar bisa saja kosong/aneh)."""
     try:
         return int(str(value))
     except (TypeError, ValueError):
@@ -61,9 +66,15 @@ def _int(value: Any, default: int = 0) -> int:
 
 
 def _addr(value: Any) -> str:
+    """Terima alamat hanya bila bentuknya 0x + 40 karakter; selain itu '' (dianggap tidak ada)."""
     return value.lower() if isinstance(value, str) and value.startswith("0x") and len(value) == 42 else ""
 
 
+# === FITUR: Riwayat transaksi ===
+# Langkah: (1) tanya API explorer untuk transaksi biasa (txlist) dan transfer token (tokentx); (2) tiap baris
+# divalidasi lalu diberi arah relatif ke dompet kita (keluar/masuk/ke diri sendiri/panggilan kontrak);
+# (3) digabung dengan catatan lokal agar transaksi yang baru dikirim langsung tampil 'menunggu';
+# (4) diurutkan dari yang terbaru. Data blockchain-nya sendiri tidak disimpan di aplikasi.
 def parse_txlist(rows: Iterable[dict], me: str, network: str) -> list[HistoryItem]:
     """Transaksi biasa: transfer koin native dan panggilan kontrak."""
     me = me.lower()
@@ -76,7 +87,7 @@ def parse_txlist(rows: Iterable[dict], me: str, network: str) -> list[HistoryIte
         if not (tx_hash.startswith("0x") and len(tx_hash) == 66):
             continue
         sender, to = _addr(r.get("from")), _addr(r.get("to"))
-        value = _int(r.get("value"))
+        value = _int(r.get("value"))      # dalam wei (1 ETH = 10**18 wei)
         failed = str(r.get("isError")) == "1" or str(r.get("txreceipt_status")) == "0"
         is_call = str(r.get("input", "0x")) not in ("0x", "")
         if sender == me and to == me:
@@ -161,6 +172,7 @@ def merge(network: str, txs: list[HistoryItem], transfers: list[HistoryItem]) ->
 
 
 def local_item(tx: SentTx) -> HistoryItem:
+    """Ubah catatan lokal transaksi keluar menjadi item riwayat (ditandai local=True)."""
     return HistoryItem(
         network=tx.network, tx_hash=tx.tx_hash.lower(), timestamp=tx.created_at, direction=DIR_OUT,
         symbol=tx.symbol, amount=Decimal(tx.amount_raw).scaleb(-tx.decimals), counterparty=tx.to_address.lower(),
@@ -191,6 +203,7 @@ _EMPTY_MESSAGES = ("no transactions found", "no records found", "no token transf
 
 
 class HistoryService:
+    """Pengambil riwayat dari explorer, dengan cache singkat dan percobaan ulang saat kena batas laju (rate limit)."""
     def __init__(self, http: HttpClient, rpc_for: Callable[[str], RpcClient], timeout: float = 10.0,
                  sleep: Callable[[float], None] = time.sleep):
         self.http = http
@@ -257,6 +270,7 @@ class HistoryService:
         force: bool = False,
         api_key: str = "",
     ) -> HistoryResult:
+        """Muat riwayat semua jaringan pada mode ini (paralel) dan gabungkan dengan catatan lokal."""
         networks = list(MODES[mode])
         known = {t.address.lower() for t in known_tokens if t.address}
         result = HistoryResult()
@@ -299,6 +313,7 @@ class HistoryService:
             if tx.network not in networks:
                 continue
             status, block = tx.status, tx.block
+            # Transaksi lokal yang masih 'menunggu' dicek ke jaringan; bila sudah masuk blok, statusnya diperbarui.
             if status == ST_PENDING:
                 rec = fetch_receipt(self.rpc_for(tx.network), tx.tx_hash)
                 if rec is not None:

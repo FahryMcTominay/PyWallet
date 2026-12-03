@@ -1,4 +1,12 @@
-"""Layar utama: setup, unlock, onboarding kosong, dan tab Wallet / Swap / Profil."""
+"""Layar utama: setup, unlock, onboarding kosong, dan tab Wallet / Swap / Profil.
+
+Berisi halaman-halaman yang dilihat pengguna; yang mengatur kapan masing-masing tampil adalah main_window.py.
+  LoginPage   = kerangka tampilan halaman awal (logo + latar).  SetupPage = buat master password pertama kali.
+  UnlockPage  = masukkan password.  EmptyPage = ajakan buat/impor dompet saat belum punya.
+  WalletTab   = lobi: saldo, total aset, daftar token (TokenRow = satu baris token).
+  ProfileTab  = profil dompet + menu ganti nama/seed/hapus/kunci.  HomePage = gabungan tiga tab + menu bawah.
+(Tab Swap ada di swap_screen.py.) Halaman hanya memancarkan sinyal; aksinya dikerjakan MainWindow.
+"""
 from __future__ import annotations
 
 import threading
@@ -64,6 +72,7 @@ UNIT_LABELS = {UNIT_USD: "USD", UNIT_IDR: "IDR", UNIT_ETH: "ETH"}
 
 
 def format_date(iso: str) -> str:
+    """Ubah tanggal ISO dari database (2026-11-26T10:00:00Z) menjadi "26 Nov 2026"; bila format aneh, kembalikan apa adanya."""
     try:
         d = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ")
         return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
@@ -75,6 +84,10 @@ def format_date(iso: str) -> str:
 # Halaman login / setup / onboarding (satu kerangka: latar cahaya + font Poppins)
 # ==========================================================================
 class LoginPage(GlowPage):
+    """Kerangka bersama halaman Setup/Unlock/Kosong: logo, nama aplikasi, dan catatan keamanan di bawah.
+
+    Halaman turunan tinggal menambahkan judul (`add_heading`) dan kontrolnya ke `self.col` (kolom tengah)."""
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setStyleSheet(fonts.login_stylesheet())
@@ -114,6 +127,7 @@ class LoginPage(GlowPage):
         outer.addLayout(foot)
 
     def add_heading(self, title: str, subtitle: str) -> None:
+        """Tambahkan judul besar + kalimat penjelas di tengah kolom."""
         t = label(title, "loginTitle")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         s = label(subtitle, "loginSub", wrap=True)
@@ -125,6 +139,10 @@ class LoginPage(GlowPage):
 
 
 class SetupPage(LoginPage):
+    """Halaman pertama kali pakai: membuat master password (diketik dua kali agar tidak salah ketik)."""
+
+    # Signal = "pengumuman" dari halaman. MainWindow menyambungkannya ke _enter_app, jadi halaman ini tidak perlu tahu
+    # apa yang terjadi sesudahnya.
     completed = Signal()
 
     def __init__(self, vault: Vault, parent: QWidget | None = None):
@@ -151,7 +169,11 @@ class SetupPage(LoginPage):
         self.ok.clicked.connect(self._submit)
         self.col.addWidget(self.ok)
 
+    # === FITUR: Buat master password (Setup) ===
+    # Cek kekuatan password (validate_new_password) -> cek kedua ketikan sama -> vault menyimpannya (hanya bentuk
+    # hash/kunci turunan, bukan password asli). Salah satu gagal -> tampilkan pesan merah; berhasil -> `completed`.
     def _submit(self) -> None:
+        """Validasi dan simpan master password baru."""
         a, b = self.pw1.text(), self.pw2.text()
         try:
             validate_new_password(a)
@@ -169,7 +191,9 @@ class SetupPage(LoginPage):
 
 
 class UnlockPage(LoginPage):
-    unlocked = Signal()
+    """Halaman buka kunci: meminta master password setiap kali aplikasi dibuka (di luar jeda 5 menit)."""
+
+    unlocked = Signal()      # dipancarkan saat password benar; MainWindow lalu membuka lobi
 
     def __init__(self, vault: Vault, parent: QWidget | None = None):
         super().__init__(parent)
@@ -190,9 +214,14 @@ class UnlockPage(LoginPage):
         self.col.addWidget(forgot, 0, Qt.AlignmentFlag.AlignHCenter)
 
     def focus_input(self) -> None:
+        """Taruh kursor di kolom password supaya pengguna bisa langsung mengetik."""
         self.pw.setFocus()
 
+    # === FITUR: Buka kunci (Unlock) ===
+    # Password diperiksa lewat vault.verify_password. Benar -> `unlocked`. Salah -> pesan galat; mulai kegagalan
+    # ke-3 tombol dimatikan sementara dengan jeda yang makin lama (2, 4, 8 ... maks. 30 detik) agar tebak-tebakan lambat.
     def _submit(self) -> None:
+        """Periksa password yang diketik; atur jeda bila terlalu sering salah."""
         if not self.ok.isEnabled():
             return
         pw = self.pw.text()
@@ -215,6 +244,7 @@ class UnlockPage(LoginPage):
             QTimer.singleShot(delay * 1000, lambda: self.ok.setEnabled(True))
 
     def _forgot(self) -> None:
+        """Jelaskan bahwa password tidak bisa direset, dan cara memulai ulang dengan seed phrase."""
         QMessageBox.information(
             self,
             "Lupa password",
@@ -228,6 +258,8 @@ class UnlockPage(LoginPage):
 
 
 class EmptyPage(LoginPage):
+    """Halaman saat master password sudah ada tetapi belum ada dompet: dua tombol, buat baru atau impor."""
+
     createRequested = Signal()
     importRequested = Signal()
 
@@ -246,6 +278,10 @@ class EmptyPage(LoginPage):
 # Baris token
 # ==========================================================================
 class TokenRow(Card):
+    """Satu baris token di daftar lobi: ikon, simbol, jaringan/harga di kiri, jumlah dan nilainya di kanan.
+
+    Nilai (kanan bawah) mengikuti satuan yang dipilih (USD/IDR/ETH). Baris diklik untuk melihat rincian token."""
+
     clicked = Signal(object)   # memancarkan AssetRow yang diklik
 
     def __init__(self, row: AssetRow, snap: Snapshot | None, unit: str, parent: QWidget | None = None):
@@ -308,6 +344,7 @@ class TokenRow(Card):
         lay.addLayout(right)
 
     def mousePressEvent(self, event) -> None:
+        """Klik kiri pada baris -> pancarkan `clicked` beserta datanya (Card biasa tidak punya perilaku klik sendiri)."""
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self.row)
         super().mousePressEvent(event)
@@ -317,6 +354,13 @@ class TokenRow(Card):
 # Tab Wallet (lobi)
 # ==========================================================================
 class WalletTab(QWidget):
+    """Tab Wallet (lobi): nama dompet, alamat, total aset, tombol Kirim/Terima/Trade, harga ETH, dan daftar token.
+
+    Tab ini juga yang mengambil saldo + harga dari internet (`refresh_data`) dan menyimpannya di `self.snapshot`,
+    yang kemudian dipakai juga oleh layar Kirim dan Swap.
+    """
+
+    # --- Signal: tab hanya "mengumumkan" apa yang diminta pengguna; MainWindow yang mengerjakannya ---
     switchRequested = Signal(int)
     createRequested = Signal()
     importRequested = Signal()
@@ -327,7 +371,9 @@ class WalletTab(QWidget):
     addTokenRequested = Signal()
     tokenRequested = Signal(object)    # AssetRow yang diklik
     comingSoon = Signal(str)
-    snapshotLoaded = Signal()
+    snapshotLoaded = Signal()           # saldo baru selesai dimuat (didengar MainWindow untuk mengisi tab Swap)
+    # Jembatan dari thread kerja ke UI: thread jaringan memancarkan `_loaded` (id permintaan, hasil), lalu Qt
+    # memanggil `_on_loaded` DI THREAD UTAMA. Widget tidak boleh disentuh langsung dari thread lain.
     _loaded = Signal(int, object)
 
     def __init__(
@@ -341,10 +387,10 @@ class WalletTab(QWidget):
         self.vault = vault
         self.store = avatar_store
         self.service = service or PortfolioService()
-        self.run_in_thread = True
+        self.run_in_thread = True      # False hanya untuk tes (semua berjalan berurutan, tanpa thread)
         self._wallet: WalletRecord | None = None
-        self.snapshot: Snapshot | None = None
-        self._request_id = 0
+        self.snapshot: Snapshot | None = None     # hasil muat terakhir (saldo, harga, daftar baris); None = belum ada
+        self._request_id = 0          # nomor permintaan; hasil dengan nomor lama dibuang (lihat _on_loaded)
         self._loading = False
         self._last_error = False
 
@@ -353,7 +399,9 @@ class WalletTab(QWidget):
         unit = vault.get_pref("display_unit", UNIT_USD)
         self.unit = unit if unit in UNITS else UNIT_USD
 
+        # Sambungan inti thread: signal `_loaded` (dipancarkan thread kerja) -> slot `_on_loaded` (jalan di thread utama).
         self._loaded.connect(self._on_loaded)
+        # Muat ulang otomatis tiap REFRESH_MS (30 detik) selama tab terlihat.
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_MS)
         self._timer.timeout.connect(self._auto_refresh)
@@ -363,6 +411,9 @@ class WalletTab(QWidget):
         root.setContentsMargins(18, 16, 18, 0)
         root.setSpacing(0)
 
+        # === FITUR: Ganti dompet (menu nama dompet) + mode jaringan ===
+        # Tombol nama dompet membuka menu (_open_switcher): pilih dompet lain, buat baru, atau impor.
+        # Chip di kanan (_open_mode_menu) memilih Mainnet atau Testnet (Sepolia); pilihannya disimpan di database.
         # --- Header: pemilih wallet + mode jaringan ---------------------------
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -415,6 +466,9 @@ class WalletTab(QWidget):
         root.addLayout(addr_row)
         root.addSpacing(8)
 
+        # === FITUR: Tab Wallet - saldo & total aset (USD / IDR / ETH) ===
+        # Kartu ini menampilkan jumlah nilai seluruh token. Tiga tombol kecil (pill) memilih satuannya; pilihan
+        # disimpan (`set_unit`), lalu _render() menghitung ulang angka dari snapshot yang sama tanpa ambil data lagi.
         # --- Kartu saldo ------------------------------------------------------------
         card = GradientCard()
         cl = QVBoxLayout(card)
@@ -450,7 +504,7 @@ class WalletTab(QWidget):
         root.addWidget(card)
         root.addSpacing(18)
 
-        # --- Tombol aksi ---------------------------------------------------------------
+        # --- Tombol aksi: Kirim / Terima / Trade. Hanya meneruskan klik sebagai sinyal (`clicked` -> `xxxRequested`) ---
         actions = QHBoxLayout()
         send = CircleAction("send", "Kirim")
         recv = CircleAction("receive", "Terima")
@@ -498,6 +552,9 @@ class WalletTab(QWidget):
         self.hint.hide()
         root.addWidget(self.hint)
 
+        # === FITUR: Tab Wallet - daftar token ===
+        # Di bawah judul ada dua tombol: "Riwayat" (membuka riwayat transaksi) dan "+ Token" (tambah lewat contract
+        # address). Daftar barisnya diisi ulang oleh _render_rows() di dalam area gulir (QScrollArea).
         # --- Judul daftar token -----------------------------------------------------------------
         header = QHBoxLayout()
         title = label("Token")
@@ -540,6 +597,7 @@ class WalletTab(QWidget):
 
     # --- latar: gradasi lembut di bagian atas seperti Bitget -------------------------------
     def paintEvent(self, _event) -> None:
+        """Gambar latar tab: warna dasar, gradasi di atas, lalu hiasan dekoratif (lihat decor.py)."""
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor, QLinearGradient, QPainter
 
@@ -565,15 +623,24 @@ class WalletTab(QWidget):
             self.refresh_data()
 
     def showEvent(self, event) -> None:
+        """Saat tab muncul kembali: muat ulang bila datanya sudah lebih dari 30 detik."""
         super().showEvent(event)
         if self._wallet and (self.snapshot is None or time.time() - self.snapshot.fetched_at > REFRESH_MS / 1000):
             self.refresh_data()
 
     def _auto_refresh(self) -> None:
+        """Dipanggil timer: muat ulang diam-diam bila tab terlihat dan tidak sedang memuat."""
         if self.isVisible() and not self._loading:
             self.refresh_data()
 
+    # === FITUR: Thread kerja (jaringan di thread, hasil lewat signal) ===
+    # Mengambil saldo/harga dari internet lambat, jadi dikerjakan fungsi `work()` di thread terpisah agar jendela
+    # tidak membeku. Aturan emasnya: (1) database SQLite hanya disentuh di thread UTAMA, jadi data yang dibutuhkan
+    # (token kustom, cache harga, API key) dibaca DULU di sini sebelum thread dimulai; (2) thread tidak menyentuh
+    # widget, ia hanya memancarkan signal `_loaded`, dan Qt mengantarnya ke `_on_loaded` di thread utama;
+    # (3) `_request_id` menomori permintaan, sehingga hasil lama (mis. setelah ganti dompet) diabaikan.
     def refresh_data(self) -> None:
+        """Ambil saldo + harga terbaru untuk dompet & mode aktif (di thread kerja), lalu tampilkan lewat _on_loaded."""
         wallet = self.vault.get_active_wallet()
         if wallet is None:
             return
@@ -588,6 +655,7 @@ class WalletTab(QWidget):
         self.status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
 
         def work() -> None:
+            # Berjalan di thread kerja: TIDAK boleh menyentuh widget atau SQLite di sini.
             try:
                 result = self.service.load(address, mode, custom, hidden, price_cache)
             except Exception as exc:  # noqa: BLE001 - apa pun yang gagal tidak boleh menjatuhkan UI
@@ -614,6 +682,7 @@ class WalletTab(QWidget):
             self.vault.update_price_cache(result.price_updates)
 
     def _on_loaded(self, rid: int, result) -> None:
+        """Penerima hasil di thread utama: simpan temuan, buang hasil basi, lalu gambar ulang tampilan."""
         if not isinstance(result, Exception):
             self._persist_discoveries(result)
         if rid != self._request_id:
@@ -629,6 +698,7 @@ class WalletTab(QWidget):
 
     # --- tampilan ---------------------------------------------------------------------------------------
     def set_unit(self, unit: str) -> None:
+        """Ganti satuan tampilan total aset (USD/IDR/ETH), simpan pilihannya, lalu gambar ulang."""
         if unit not in UNITS:
             return
         self.unit = unit
@@ -637,6 +707,7 @@ class WalletTab(QWidget):
         self._render()
 
     def set_mode(self, mode: str) -> None:
+        """Pindah antara Mainnet dan Testnet: simpan pilihan, kosongkan data lama, lalu muat ulang untuk jaringan baru."""
         if mode not in MODES or mode == self.mode:
             return
         self.mode = mode
@@ -646,6 +717,7 @@ class WalletTab(QWidget):
         self.refresh_data()
 
     def _open_mode_menu(self) -> None:
+        """Tampilkan menu pilihan Mainnet / Testnet. `lambda _=False, m=mode` mengunci nilai `m` per menu item."""
         menu = QMenu(self)
         for mode in (MODE_MAINNET, MODE_TESTNET):
             detail = ", ".join(n.name for n in active_networks(mode, (), ()))
@@ -662,6 +734,7 @@ class WalletTab(QWidget):
         return QPoint(menu.sizeHint().width(), 0)
 
     def _set_balance_text(self, text: str) -> None:
+        """Tulis angka total aset; ukuran huruf mengecil bila angkanya panjang agar tidak terpotong."""
         size = 38 if len(text) <= 10 else 31 if len(text) <= 14 else 25
         self.balance.setStyleSheet(
             f"font-size: {size}px; font-weight: 700; color: {theme.TEXT_STRONG}; background: transparent;"
@@ -669,6 +742,7 @@ class WalletTab(QWidget):
         self.balance.setText(text)
 
     def _render(self) -> None:
+        """Gambar ulang seluruh tab dari data yang ada (dompet aktif + snapshot + satuan + mode). Tidak mengakses jaringan."""
         wallet = self._wallet
         is_test = self.mode == MODE_TESTNET
         # header
@@ -680,6 +754,7 @@ class WalletTab(QWidget):
         self.mode_btn.setIcon(icons.dot_icon("#D9A35B" if is_test else theme.SUCCESS))
 
         snap = self.snapshot
+        # Snapshot milik dompet/mode lain jangan ditampilkan (mis. baru ganti dompet, data baru belum tiba).
         if snap is not None and wallet and (snap.address != wallet.address or snap.mode != self.mode):
             snap = None
 
@@ -745,6 +820,7 @@ class WalletTab(QWidget):
         self._render_rows(snap)
 
     def _render_rows(self, snap: Snapshot | None) -> None:
+        """Isi ulang daftar token: yang punya saldo di atas, sisanya di bawah judul "Token populer"."""
         while self.list_lay.count():
             item = self.list_lay.takeAt(0)
             w = item.widget()
@@ -768,6 +844,7 @@ class WalletTab(QWidget):
         self.list_lay.addStretch(1)
 
     def _token_row(self, r: AssetRow, snap: Snapshot | None) -> TokenRow:
+        """Buat satu TokenRow dan teruskan kliknya sebagai sinyal `tokenRequested` (dibuka MainWindow.show_token)."""
         row = TokenRow(r, snap, self.unit)
         row.clicked.connect(self.tokenRequested)
         return row
@@ -779,10 +856,12 @@ class WalletTab(QWidget):
         self.refresh_data()
 
     def _copy_address(self) -> None:
+        """Salin alamat dompet aktif ke clipboard."""
         if self._wallet:
             copy_to_clipboard(self._wallet.address, anchor=self.copy_btn)
 
     def _open_switcher(self) -> None:
+        """Menu nama dompet: daftar semua dompet (yang aktif bertanda centang) + Buat/Impor dompet baru."""
         menu = QMenu(self)
         active = self._wallet.id if self._wallet else None
         for w in self.vault.list_wallets():
@@ -805,6 +884,7 @@ class _BackdropMixin:
     backdrop_kind = "profile"
 
     def paintEvent(self, _event) -> None:
+        """Gambar latar polos lalu hiasan sesuai `backdrop_kind` (dipanggil Qt tiap widget perlu digambar ulang)."""
         from PySide6.QtGui import QColor, QPainter
 
         p = QPainter(self)
@@ -816,6 +896,11 @@ class _BackdropMixin:
 # Tab Profil
 # ==========================================================================
 class ProfileTab(_BackdropMixin, QWidget):
+    """Tab Profil: kartu dompet aktif (foto, nama, alamat) dan menu aksi."""
+
+    # === FITUR: Foto profil, ganti nama, lihat seed phrase, hapus, kunci ===
+    # Tiap tombol menu hanya memancarkan sinyal (renameRequested, viewSecretRequested, deleteRequested,
+    # lockRequested, avatarRequested, ...). MainWindow yang menyambungkan dan menjalankannya. Klik pada foto = ganti foto.
     backdrop_kind = "profile"
     renameRequested = Signal()
     viewSecretRequested = Signal()
@@ -915,6 +1000,7 @@ class ProfileTab(_BackdropMixin, QWidget):
 
     @staticmethod
     def _detail_row(title: str, value: QLabel) -> QHBoxLayout:
+        """Satu baris rincian: judul abu-abu di kiri, nilainya di kanan."""
         row = QHBoxLayout()
         row.addWidget(styled(label(title), theme.MUTED, 12))
         row.addStretch(1)
@@ -922,9 +1008,11 @@ class ProfileTab(_BackdropMixin, QWidget):
         return row
 
     def set_decor_state(self, on: bool) -> None:
+        """Sesuaikan tulisan tombol hiasan latar dengan keadaan sekarang."""
         self.decor_btn.setText("Hiasan latar: hidup" if on else "Hiasan latar: mati")
 
     def refresh(self) -> None:
+        """Isi ulang kartu profil dari dompet aktif; tombol yang tidak relevan (mis. derivation path untuk private key) disembunyikan."""
         n = bool(self.vault.get_history_api_key()) + bool(self.vault.get_coingecko_api_key())
         self.dev_btn.setText(f"Opsi Pengembang ({n} API terpasang)" if n else "Opsi Pengembang")
         self._wallet = self.vault.get_active_wallet()
@@ -952,6 +1040,12 @@ class ProfileTab(_BackdropMixin, QWidget):
 # Home: tab + navigasi bawah
 # ==========================================================================
 class HomePage(QWidget):
+    """Lobi: tiga tab (Wallet, Swap, Profil) yang bisa digeser, plus menu navigasi di bagian bawah."""
+
+    # === FITUR: Navigasi bawah & animasi geser ===
+    # Tombol bawah (NavButton) memilih tab. SlideStack (widgets.py) menggeser tab ke kanan bila nomornya naik, ke kiri
+    # bila turun. Tab Swap berbeda dari layar Kirim/Terima: ia salah satu tab ini, jadi ikut tergeser bersama Wallet
+    # dan Profil (isinya dikelola SwapTab di swap_screen.py).
     swapTabShown = Signal()           # tab Swap akan ditampilkan: jendela utama menyiapkan isinya
 
     def __init__(
@@ -995,25 +1089,30 @@ class HomePage(QWidget):
         lay.addWidget(self.tabs, 1)
         lay.addWidget(nav)
 
-    NAV_SWAP = 1
+    NAV_SWAP = 1      # nomor tab Swap (0 = Wallet, 1 = Swap, 2 = Profil)
 
     def _nav_clicked(self, index: int) -> None:
+        """Tombol menu bawah ditekan: pindah ke tab bernomor `index`."""
         self._go(index)
 
     def _go(self, index: int) -> None:
+        """Pindah ke tab `index` dengan animasi geser (tab Swap disiapkan isinya dulu)."""
         if index == self.NAV_SWAP:
             self.swapTabShown.emit()           # siapkan isi tab dulu, baru digeser masuk
         self._current_nav = index
         self.tabs.slide_to(index)
 
     def refresh(self) -> None:
+        """Muat ulang tab Wallet dan Profil (dipanggil setelah dompet berubah)."""
         self.wallet_tab.refresh()
         self.profile_tab.refresh()
 
     def repaint_decor(self) -> None:
+        """Gambar ulang latar tab setelah hiasan dihidupkan/dimatikan."""
         for t in (self.wallet_tab, self.profile_tab):
             t.update()
 
     def show_tab(self, index: int) -> None:
+        """Pindah tab lewat kode (bukan klik): ikut menyalakan tombol bawah yang sesuai."""
         self._nav_group.button(index).setChecked(True)
         self._go(index)

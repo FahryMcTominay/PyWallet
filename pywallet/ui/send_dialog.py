@@ -5,6 +5,9 @@ Alur tiga halaman dalam satu dialog:
                  (nonce, biaya gas, estimasi gas) di thread terpisah.
   1. Tinjau    : ringkasan lengkap + pilihan kecepatan (Lambat/Normal/Cepat) + master password.
   2. Status    : hash transaksi, lalu dipantau sampai masuk blok.
+
+Dibuka oleh MainWindow.send (main_window.py) lewat open_screen, dan memakai ScreenBase dari dialogs.py. Perhitungan
+transaksi ada di tx.py, penandatanganan di vault.py. swap_screen.py meminjam `plain` dan konstanta tunggu dari sini.
 """
 from __future__ import annotations
 
@@ -45,7 +48,16 @@ def plain(amount: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+# === FITUR: Kirim token ===
+# Alur: (1) Form: pilih aset bersaldo, isi alamat tujuan + jumlah -> _on_next memeriksa input.
+# (2) Thread kerja bertanya ke jaringan (nonce, biaya gas) -> signal _prepared -> halaman Tinjau (ringkasan, kecepatan).
+# (3) Pengguna mengetik master password -> _on_send menandatangani transaksi (di thread utama).
+# (4) Thread kerja menyiarkan transaksi -> signal _broadcasted -> halaman Status; _poll menunggu masuk blok -> _on_receipt.
 class SendDialog(ScreenBase):
+    """Layar Kirim token: tiga halaman (form, tinjau, status) di dalam satu layar. Hasil: `sent_hash` terisi bila terkirim."""
+
+    # Signal = jembatan dari thread kerja ke thread utama. Thread jaringan tidak boleh menyentuh widget, jadi ia hanya
+    # memancarkan signal (membawa nomor permintaan + hasil); Qt lalu menjalankan slot `_on_...` di thread utama.
     _prepared = Signal(int, object)      # (id permintaan, TransferPlan | Exception)
     _broadcasted = Signal(int, object)   # (id, tx_hash | Exception)
     _receipt = Signal(int, object)       # (id, Receipt | None)
@@ -63,6 +75,8 @@ class SendDialog(ScreenBase):
         self.run_in_thread = True                    # tes mematikannya
         self.sent_hash: str | None = None            # terisi setelah transaksi berhasil dikirim ke jaringan
         self._rows = [r for r in rows if r.has_balance]
+        # Nomor permintaan: naik tiap ada permintaan baru atau saat layar ditutup. Hasil thread dengan nomor lama
+        # (rid != self._rid) dianggap basi dan dibuang.
         self._rid = 0
         self._plan: tx.TransferPlan | None = None
         self._speed = tx.SPEED_NORMAL
@@ -103,6 +117,7 @@ class SendDialog(ScreenBase):
     # Halaman 0: form
     # ------------------------------------------------------------------
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
+        """Buat satu halaman kosong (wadah + tata letak vertikal) untuk dimasukkan ke QStackedWidget."""
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -110,6 +125,7 @@ class SendDialog(ScreenBase):
         return host, lay
 
     def _build_form(self) -> QWidget:
+        """Susun halaman 0 (form): pilih aset, alamat tujuan, jumlah, tombol Maks, dan tombol Lanjut."""
         host, lay = self._page()
         lay.addWidget(label(f"Dari “{self.wallet.name}”  ·  {self.wallet.short_address}", "muted"))
 
@@ -178,9 +194,11 @@ class SendDialog(ScreenBase):
         return host
 
     def _current_row(self) -> AssetRow:
+        """Baris aset yang sedang dipilih di kotak pilihan."""
         return self._rows[self.asset_combo.currentIndex()]
 
     def _asset_changed(self, *_args) -> None:
+        """Saat aset berganti: reset mode "Maks" dan tampilkan saldo aset baru."""
         row = self._current_row()
         net = NETWORKS[row.token.network]
         self._max = False
@@ -189,17 +207,21 @@ class SendDialog(ScreenBase):
         self.balance_lbl.setText(f"Saldo: {plain(row.amount)} {row.token.symbol} di {net.name}.{extra}")
 
     def _amount_edited(self, *_args) -> None:
+        """Pengguna mengetik jumlah sendiri, jadi tanda "Maks" dimatikan."""
         self._max = False
 
     def _fill_max(self) -> None:
+        """Isi jumlah dengan seluruh saldo aset terpilih dan tandai sebagai "kirim maks"."""
         row = self._current_row()
         self.amount_edit.setText(plain(row.amount))
         self._max = True
 
     def _raw_balance(self, row: AssetRow) -> int:
+        """Saldo dalam satuan terkecil (mis. wei) sebagai bilangan bulat, sesuai cara blockchain menghitung."""
         return int(row.amount.scaleb(row.token.decimals))
 
     def _on_next(self) -> None:
+        """Tombol Lanjut: periksa alamat, jumlah, dan saldo; bila valid mulai tanya jaringan (_start_prepare)."""
         if self._busy:
             return
         row = self._current_row()
@@ -220,6 +242,7 @@ class SendDialog(ScreenBase):
         self._start_prepare(row, to, amount, balance, send_max)
 
     def _start_prepare(self, row: AssetRow, to: str, amount: int, balance: int, send_max: bool) -> None:
+        """Tanyakan nonce, biaya gas, dan estimasi ke jaringan di thread kerja; hasilnya kembali lewat signal _prepared."""
         self._busy = True
         self.next_btn.setEnabled(False)
         self.next_btn.setText("Memeriksa jaringan…")
@@ -230,6 +253,7 @@ class SendDialog(ScreenBase):
         sender = self.wallet.address
 
         def work() -> None:
+            # Berjalan di thread kerja: hanya boleh bicara ke jaringan; jangan sentuh widget atau database.
             try:
                 result = tx.prepare_transfer(rpc, net, row.token, sender, to, amount, balance, send_max)
             except Exception as exc:  # noqa: BLE001 - apa pun yang gagal ditampilkan sebagai pesan
@@ -239,18 +263,21 @@ class SendDialog(ScreenBase):
         self._run(work)
 
     def _emit(self, signal, *args) -> None:
+        """Pancarkan signal dengan aman: bila layar sudah ditutup (objek Qt sudah hilang) galatnya diabaikan."""
         try:
             signal.emit(*args)
         except RuntimeError:   # dialog sudah ditutup
             pass
 
     def _run(self, fn) -> None:
+        """Jalankan `fn` di thread terpisah; saat tes (run_in_thread=False) dijalankan langsung supaya berurutan."""
         if self.run_in_thread:
             threading.Thread(target=fn, daemon=True).start()
         else:
             fn()
 
     def _on_prepared(self, rid: int, result) -> None:
+        """Penerima hasil di thread utama: tampilkan galat, atau isi dan buka halaman Tinjau."""
         if rid != self._rid:
             return
         self._busy = False
@@ -280,6 +307,7 @@ class SendDialog(ScreenBase):
     # Halaman 1: tinjau & konfirmasi
     # ------------------------------------------------------------------
     def _build_review(self) -> QWidget:
+        """Susun halaman 1 (tinjau): ringkasan, pilihan kecepatan, peringatan, kolom password, tombol Kirim."""
         host, lay = self._page()
         lay.addWidget(label("Tinjau transaksi", "heading"))
         self.summary_card = QWidget()
@@ -343,6 +371,7 @@ class SendDialog(ScreenBase):
         return host
 
     def _back(self) -> None:
+        """Kembali dari Tinjau ke form; nomor permintaan dinaikkan agar hasil jaringan yang masih jalan diabaikan."""
         if self._busy:
             return
         self._rid += 1
@@ -357,10 +386,12 @@ class SendDialog(ScreenBase):
         )
 
     def _set_speed(self, speed: str) -> None:
+        """Ganti kecepatan (Lambat/Normal/Cepat); biaya gas di ringkasan dihitung ulang."""
         self._speed = speed
         self._render_review()
 
     def _render_review(self) -> None:
+        """Isi ringkasan dari rencana transaksi, tampilkan peringatan, dan cek apakah saldo cukup untuk jumlah + biaya."""
         plan = self._plan
         if plan is None:
             return
@@ -398,6 +429,7 @@ class SendDialog(ScreenBase):
     # Kirim: tanda tangan -> broadcast
     # ------------------------------------------------------------------
     def _on_send(self) -> None:
+        """Tombol Kirim sekarang: verifikasi + tanda tangan dengan password, lalu siarkan transaksi di thread kerja."""
         plan = self._plan
         if plan is None or self._busy or not self.send_btn.isEnabled():
             return
@@ -414,6 +446,8 @@ class SendDialog(ScreenBase):
                 self.send_btn.setEnabled(False)
                 self._start_refresh(plan)
                 return
+        # Penandatanganan membaca kunci terenkripsi dari SQLite lewat vault, dan SQLite hanya boleh dipakai di thread
+        # utama. Maka langkah ini sengaja dilakukan di sini (bukan di thread kerja); hanya siaran jaringan di thread.
         try:
             raw, tx_hash = self.vault.sign_transfer(self.wallet.id, pw, plan.tx_fields(self._speed))
         except InvalidPassword:
@@ -444,6 +478,7 @@ class SendDialog(ScreenBase):
         rpc = self.service.rpc_for(plan.network)
 
         def work() -> None:
+            # Thread kerja: kirim transaksi yang sudah ditandatangani ke jaringan; hasil dikembalikan lewat signal.
             try:
                 result = tx.broadcast(rpc, raw)
             except Exception as exc:  # noqa: BLE001
@@ -453,6 +488,7 @@ class SendDialog(ScreenBase):
         self._run(work)
 
     def _start_refresh(self, plan: tx.TransferPlan) -> None:
+        """Ambil ulang nonce/biaya gas bila rencana sudah terlalu lama (hasilnya lewat _prepared lagi)."""
         self._rid += 1
         rid = self._rid
         net = NETWORKS[plan.network]
@@ -473,6 +509,7 @@ class SendDialog(ScreenBase):
     # Halaman 2: status
     # ------------------------------------------------------------------
     def _build_status(self) -> QWidget:
+        """Susun halaman 2 (status): judul, keterangan, hash transaksi, tombol salin/explorer/tutup."""
         host, lay = self._page()
         self.status_title = label("", "heading")
         self.status_detail = label("", "muted", wrap=True)
@@ -495,11 +532,13 @@ class SendDialog(ScreenBase):
         return host
 
     def _set_status_buttons(self, done: bool, has_hash: bool = False) -> None:
+        """Tampilkan tombol Salin hash/Explorer hanya bila hash transaksi sudah ada."""
         self.copy_hash_btn.setVisible(has_hash)
         self.explorer_btn.setVisible(has_hash)
         self.close_btn.setEnabled(True)
 
     def _on_broadcasted(self, rid: int, result) -> None:
+        """Penerima hasil siaran: gagal -> tampilkan galat; berhasil -> catat ke riwayat lokal dan mulai pantau (_poll)."""
         if rid != self._rid:
             return
         self._busy = False
@@ -522,6 +561,7 @@ class SendDialog(ScreenBase):
         self._poll(rid, result)
 
     def _poll(self, rid: int, tx_hash: str) -> None:
+        """Di thread kerja, cek berkala (tiap beberapa detik) sampai transaksi masuk blok atau waktu habis."""
         rpc = self.service.rpc_for(self._tx_network)
         attempts = RECEIPT_POLL_ATTEMPTS if self.run_in_thread else 1
 
@@ -540,6 +580,7 @@ class SendDialog(ScreenBase):
         self._run(work)
 
     def _on_receipt(self, rid: int, receipt) -> None:
+        """Penerima hasil pemantauan: perbarui status di database dan tulis hasil akhir (berhasil/gagal/menunggu)."""
         if rid != self._rid:
             return
         if receipt is not None and self.sent_hash:
@@ -563,6 +604,7 @@ class SendDialog(ScreenBase):
 
     # ------------------------------------------------------------------
     def done(self, result: int) -> None:
+        """Saat layar ditutup: hentikan thread pemantau dan buang hasil yang datang terlambat."""
         self._closing = True
         self._rid += 1
         super().done(result)

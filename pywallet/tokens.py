@@ -1,8 +1,10 @@
 """Daftar token bawaan per jaringan.
 
 Token ditampilkan meskipun saldonya 0 (agar daftar tidak kosong). Token lain bisa ditambahkan
-nanti lewat contract address (belum ada). Alamat kontrak WAJIB dalam format checksum
+pengguna lewat contract address (disimpan oleh vault.py). Alamat kontrak WAJIB dalam format checksum
 (EIP-55); ini diperiksa oleh tes otomatis.
+
+File ini dipakai portfolio.py (daftar yang dibaca saldonya), prices.py, tx.py, dan swap.py.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from .networks import MODES, NETWORKS, Network
 
 @dataclass(frozen=True)
 class Token:
+    """Data satu token/koin: jaringan, simbol, jumlah desimal, alamat kontrak, dan tampilan ikonnya."""
     network: str                    # kunci jaringan, mis. "ethereum"
     symbol: str
     name: str
@@ -39,6 +42,7 @@ class Token:
 
     @property
     def is_native(self) -> bool:
+        """True untuk koin bawaan jaringan (ETH) yang tidak punya contract address."""
         return self.address is None
 
 
@@ -85,6 +89,9 @@ TOKENS: dict[str, tuple[Token, ...]] = {
 }
 
 
+# === FITUR: Token kustom (validasi alamat kontrak) ===
+# Alamat yang diketik pengguna dibersihkan dan diperiksa sebelum dipakai: 40 hex, bukan alamat nol, dan
+# bila huruf besar/kecilnya campuran harus cocok checksum EIP-55 (mendeteksi salah ketik).
 class InvalidContractAddress(ValueError):
     """Pesan aman ditampilkan ke pengguna."""
 
@@ -97,6 +104,7 @@ def normalize_contract_address(text: str) -> str:
         raise InvalidContractAddress("Alamat kontrak harus 40 karakter heksadesimal (boleh diawali 0x).")
     if int(body, 16) == 0:
         raise InvalidContractAddress("Alamat nol bukan alamat kontrak token.")
+    # Checksum EIP-55 'menyembunyikan' kode cek di pola huruf besar/kecil; alamat huruf kecil semua tidak bisa dicek.
     mixed = body != body.lower() and body != body.upper()
     if mixed and not is_checksum_address("0x" + body):
         raise InvalidContractAddress(
@@ -111,11 +119,13 @@ _CUSTOM_COLORS = ("#2E8B9A", "#5A7D8C", "#3F9C8A", "#7A8CA3", "#4A8FB0", "#6B9E9
 def make_custom_token(network: str, address: str, symbol: str, name: str, decimals: int,
                       coingecko_id: str | None = None) -> Token:
     """Token kustom: tanpa pasangan harga; warna ikon diturunkan dari alamat kontrak (stabil)."""
+    # Warna dipilih dari byte pertama hash alamat: token yang sama selalu dapat warna yang sama.
     color = _CUSTOM_COLORS[hashlib.sha256(address.lower().encode()).digest()[0] % len(_CUSTOM_COLORS)]
     return Token(network, symbol, name, decimals, address, None, None, color, (symbol[:1] or "?").upper(), True, coingecko_id)
 
 
 def find_builtin(network: str, address: str) -> Token | None:
+    """Cari token bawaan berdasarkan alamat kontrak (huruf besar/kecil diabaikan); None bila bukan bawaan."""
     for t in TOKENS.get(network, ()):
         if t.address and t.address.lower() == address.lower():
             return t

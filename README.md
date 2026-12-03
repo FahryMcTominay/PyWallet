@@ -15,7 +15,7 @@ python main.py
 
 Tes: `python -m pytest -q`. Data aplikasi: `%APPDATA%\PyWallet\` (database `pywallet.db` + folder `avatars`).
 
-## Fitur saat ini (v0.12.0)
+## Fitur saat ini (v0.12.3)
 
 > **Opsi Pengembang (v0.12.0):** menu di tab Profil untuk menambah API key opsional: **Blockscout PRO** (riwayat) dan
 > **CoinGecko Demo** (harga token kustom; dikirim sebagai parameter `x_cg_demo_api_key`). Kode: `ui/dev_options.py`

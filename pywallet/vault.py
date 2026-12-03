@@ -41,19 +41,23 @@ class VaultError(Exception):
 
 
 class InvalidPassword(VaultError):
+    """Master password yang dimasukkan salah."""
     pass
 
 
 class DuplicateWallet(VaultError):
+    """Wallet (alamat/nama) atau token yang sama sudah ada, jadi tidak boleh ditambahkan lagi."""
     pass
 
 
 class WalletNotFound(VaultError):
+    """Wallet dengan id tersebut tidak ada di database."""
     pass
 
 
 @dataclass(frozen=True)
 class WalletRecord:
+    """Data publik satu wallet (nama, alamat, dll.). Sengaja TIDAK berisi seed/private key."""
     id: int
     name: str
     address: str
@@ -64,6 +68,7 @@ class WalletRecord:
 
     @property
     def short_address(self) -> str:
+        """Alamat versi singkat untuk tampilan, mis. 0x1234…abcd."""
         return f"{self.address[:6]}…{self.address[-4:]}"
 
 
@@ -85,15 +90,18 @@ class SentTx:
 
 @dataclass(frozen=True)
 class RevealedSecret:
+    """Rahasia wallet yang sudah didekripsi (seed phrase atau private key). Jangan disimpan lama-lama."""
     kind: str   # SECRET_MNEMONIC | SECRET_PRIVATE_KEY
     value: str
 
 
 def _aad(address: str) -> bytes:
+    """Label tambahan yang 'dikunci' bersama data terenkripsi: rahasia wallet A tidak bisa ditukar ke baris wallet B."""
     return f"pywallet:v1:{address}".encode()
 
 
 def validate_name(name: str) -> str:
+    """Rapikan dan periksa nama wallet (tidak kosong, maksimal panjang, tanpa karakter kontrol tak terlihat)."""
     cleaned = " ".join(name.split())
     if not cleaned:
         raise VaultError("Nama wallet tidak boleh kosong.")
@@ -115,11 +123,16 @@ def validate_api_key(key: str, source: str = "dev.blockscout.com") -> str:
 
 
 def validate_new_password(password: str) -> None:
+    """Pastikan master password baru cukup panjang."""
     if len(password) < MIN_PASSWORD_LENGTH:
         raise VaultError(f"Password minimal {MIN_PASSWORD_LENGTH} karakter.")
 
 
 class Vault:
+    """Pintu tunggal ke semua data wallet: master password, wallet, token kustom, dan catatan transaksi.
+
+    Parameter `clock` hanya agar waktu bisa dipalsukan saat pengujian jeda 5 menit.
+    """
     def __init__(self, db: Database, clock: Callable[[], float] = time.time):
         self.db = db
         self._clock = clock
@@ -127,10 +140,16 @@ class Vault:
     # ------------------------------------------------------------------
     # Master password
     # ------------------------------------------------------------------
+    # === FITUR: Master password (pembuatan & pengecekan) ===
+    # Password TIDAK disimpan. Yang disimpan hanya salt + sebuah kalimat uji ('verifier') yang dienkripsi
+    # dengan kunci turunan password. Untuk mengecek password: turunkan kunci lagi, coba buka verifier;
+    # berhasil = password benar. Kunci yang sama dipakai membuka/mengunci rahasia setiap wallet.
     def is_initialized(self) -> bool:
+        """True bila master password sudah pernah dibuat."""
         return self.db.get_setting("verifier") is not None
 
     def setup_master_password(self, password: str, kdf: dict | None = None) -> None:
+        """Buat master password untuk pertama kali (hanya sekali) dan simpan salt + verifier-nya."""
         if self.is_initialized():
             raise VaultError("Master password sudah dibuat.")
         validate_new_password(password)
@@ -156,6 +175,7 @@ class Vault:
         return key
 
     def verify_password(self, password: str) -> bool:
+        """Cek password benar/salah tanpa melempar galat (dipakai layar kunci dan konfirmasi aksi)."""
         try:
             self._key_for(password)
             return True
@@ -165,6 +185,10 @@ class Vault:
     # ------------------------------------------------------------------
     # Jeda 5 menit
     # ------------------------------------------------------------------
+    # === FITUR: Jeda 5 menit tanpa master password ===
+    # Aplikasi mencatat waktu 'terakhir aktif' (touch) secara berkala. Saat dibuka lagi, jika selisihnya
+    # kurang dari GRACE_SECONDS (5 menit) lobi langsung terbuka; jika lebih, password diminta.
+    # Jeda ini HANYA untuk membuka lobi: kirim, swap, lihat seed, dan hapus wallet tetap selalu minta password.
     def touch(self) -> None:
         """Catat bahwa aplikasi sedang aktif (dipanggil berkala dan saat ditutup)."""
         self.db.set_setting("last_active", str(int(self._clock())))
@@ -174,10 +198,12 @@ class Vault:
         self.db.set_setting("last_active", "0")
 
     def within_grace(self) -> bool:
+        """True bila aplikasi terakhir aktif kurang dari 5 menit lalu (boleh buka lobi tanpa password)."""
         raw = self.db.get_setting("last_active")
         if not raw:
             return False
         elapsed = self._clock() - int(raw)
+        # elapsed >= 0 menolak jam yang dimundurkan (waktu 'terakhir aktif' di masa depan dianggap tidak sah).
         return 0 <= elapsed < GRACE_SECONDS
 
     # ------------------------------------------------------------------
@@ -198,10 +224,12 @@ class Vault:
     _COLUMNS = "id, name, address, secret_type, derivation_path, created_at, avatar"
 
     def list_wallets(self) -> list[WalletRecord]:
+        """Semua wallet, berurutan sesuai waktu dibuat."""
         rows = self.db.conn.execute(f"SELECT {self._COLUMNS} FROM wallets ORDER BY id").fetchall()
         return [self._record(r) for r in rows]
 
     def get_wallet(self, wallet_id: int) -> WalletRecord:
+        """Ambil satu wallet; lempar WalletNotFound bila tidak ada."""
         row = self.db.conn.execute(
             f"SELECT {self._COLUMNS} FROM wallets WHERE id = ?", (wallet_id,)
         ).fetchone()
@@ -210,6 +238,7 @@ class Vault:
         return self._record(row)
 
     def suggest_name(self) -> str:
+        """Usulkan nama bawaan 'Wallet N' yang belum dipakai."""
         existing = {w.name.lower() for w in self.list_wallets()}
         n = len(existing) + 1
         while f"wallet {n}" in existing:
@@ -217,6 +246,7 @@ class Vault:
         return f"Wallet {n}"
 
     def get_active_wallet(self) -> WalletRecord | None:
+        """Wallet yang sedang dipilih; bila belum ada pilihan tersimpan, pakai wallet pertama."""
         wallets = self.list_wallets()
         if not wallets:
             return None
@@ -228,12 +258,17 @@ class Vault:
         return wallets[0]
 
     def set_active_wallet(self, wallet_id: int) -> None:
+        """Pindah ke wallet lain (Switch wallet) dan ingat pilihannya."""
         self.get_wallet(wallet_id)  # pastikan ada
         self.db.set_setting("active_wallet_id", str(wallet_id))
 
     # ------------------------------------------------------------------
     # Create / Import
     # ------------------------------------------------------------------
+    # === FITUR: Menyimpan dompet (dipakai buat baru & impor) ===
+    # Langkah: (1) cek password -> dapat kunci; (2) tolak jika alamat atau nama sudah ada; (3) enkripsi
+    # rahasia (seed/private key) dengan kunci itu; (4) simpan blob terenkripsi ke tabel wallets; (5) jadikan aktif.
+    # Yang tersimpan di database hanya blob acak, bukan seed/private key asli.
     def _add_wallet(
         self,
         name: str,
@@ -243,6 +278,7 @@ class Vault:
         path: str | None,
         password: str,
     ) -> WalletRecord:
+        """Langkah bersama untuk create_wallet / import_*: validasi, enkripsi, lalu simpan."""
         name = validate_name(name)
         key = self._key_for(password)  # InvalidPassword jika salah
 
@@ -254,6 +290,7 @@ class Vault:
         if self.db.conn.execute("SELECT 1 FROM wallets WHERE name = ?", (name,)).fetchone():
             raise DuplicateWallet(f"Nama “{name}” sudah dipakai wallet lain.")
 
+        # aad = alamat wallet: blob ini hanya sah dibuka untuk baris wallet pemiliknya.
         blob = crypto.encrypt(key, secret.encode(), _aad(address))
         with self.db.conn:
             cur = self.db.conn.execute(
@@ -277,6 +314,7 @@ class Vault:
         )
 
     def import_mnemonic(self, name: str, phrase: str, password: str) -> WalletRecord:
+        """Impor wallet dari seed phrase 12/24 kata (alamat sama dengan di aplikasi lain)."""
         account = wallet_core.account_from_mnemonic(phrase)
         return self._add_wallet(
             name,
@@ -288,6 +326,7 @@ class Vault:
         )
 
     def import_private_key(self, name: str, private_key: str, password: str) -> WalletRecord:
+        """Impor wallet dari private key (tidak punya seed phrase, jadi derivation_path kosong)."""
         account = wallet_core.account_from_private_key(private_key)
         return self._add_wallet(
             name,
@@ -301,7 +340,11 @@ class Vault:
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
+    # === FITUR: Ganti nama dompet ===
+    # Hanya mengubah label di database (tidak menyentuh rahasia, jadi tidak butuh password).
+    # Nama dicek dulu agar tidak kembar dengan wallet lain; `id != ?` supaya nama sendiri tetap boleh dipakai.
     def rename_wallet(self, wallet_id: int, new_name: str) -> WalletRecord:
+        """Ganti nama wallet; lempar DuplicateWallet bila nama sudah dipakai wallet lain."""
         new_name = validate_name(new_name)
         self.get_wallet(wallet_id)
         clash = self.db.conn.execute(
@@ -323,7 +366,11 @@ class Vault:
     # ------------------------------------------------------------------
     # Token kustom (ditambahkan lewat contract address; berlaku untuk semua wallet)
     # ------------------------------------------------------------------
+    # === FITUR: Token kustom ===
+    # Pengguna memasukkan contract address + simbol + desimal; setelah divalidasi (alamat benar, bukan
+    # duplikat token bawaan) disimpan ke tabel custom_tokens. Setelahnya token ikut dibaca saldonya.
     def list_custom_tokens(self) -> list[Token]:
+        """Semua token tambahan pengguna sebagai objek Token (hanya untuk jaringan yang dikenal)."""
         rows = self.db.conn.execute(
             "SELECT network, address, symbol, name, decimals, coingecko_id FROM custom_tokens ORDER BY id"
         ).fetchall()
@@ -334,6 +381,7 @@ class Vault:
         ]
 
     def add_custom_token(self, network: str, address: str, symbol: str, name: str, decimals: int) -> Token:
+        """Validasi dan simpan token kustom baru; lempar VaultError/DuplicateWallet bila tidak layak."""
         if network not in NETWORKS:
             raise VaultError("Jaringan tidak dikenal.")
         try:
@@ -358,6 +406,7 @@ class Vault:
         return make_custom_token(network, address, symbol, name or symbol, int(decimals))
 
     def remove_custom_token(self, network: str, address: str) -> None:
+        """Hapus token kustom dari daftar (tidak memengaruhi saldo asli di blockchain)."""
         with self.db.conn:
             self.db.conn.execute(
                 "DELETE FROM custom_tokens WHERE network = ? AND address = ?", (network, address)
@@ -420,6 +469,7 @@ class Vault:
     # Catatan transaksi keluar (riwayat lokal; riwayat lengkap diambil dari explorer)
     # ------------------------------------------------------------------
     def record_sent_tx(self, tx: SentTx) -> None:
+        """Catat transaksi yang baru dikirim agar langsung tampil 'menunggu' di riwayat (OR IGNORE: hash sama tidak dobel)."""
         with self.db.conn:
             self.db.conn.execute(
                 "INSERT OR IGNORE INTO tx_log (network, tx_hash, wallet_address, to_address, symbol, decimals, "
@@ -440,6 +490,7 @@ class Vault:
         ]
 
     def set_tx_status(self, network: str, tx_hash: str, status: str, block: int | None = None) -> None:
+        """Perbarui status catatan (pending -> success/failed). COALESCE: nomor blok lama dipertahankan bila block kosong."""
         if status not in ("pending", "success", "failed"):
             raise VaultError("Status transaksi tidak valid.")
         with self.db.conn:
@@ -452,6 +503,7 @@ class Vault:
     # Preferensi tampilan (bukan data sensitif)
     # ------------------------------------------------------------------
     def get_pref(self, key: str, default: str | None = None) -> str | None:
+        """Baca preferensi tampilan (mis. mata uang). Diberi awalan 'pref:' agar tidak bentrok dengan pengaturan inti."""
         return self.db.get_setting(f"pref:{key}", default)
 
     def set_pref(self, key: str, value: str) -> None:
@@ -474,7 +526,12 @@ class Vault:
     # ------------------------------------------------------------------
     # Sensitif: lihat rahasia & hapus (selalu butuh password)
     # ------------------------------------------------------------------
+    # === FITUR: Lihat seed phrase / private key ===
+    # Langkah: (1) wajib master password benar; (2) baca blob terenkripsi dari database; (3) dekripsi dengan
+    # kunci turunan password. Layar UI menutup sendiri setelah SECRET_VIEW_TIMEOUT dan clipboard dibersihkan.
+    # Alasan: seed phrase adalah kunci utama dana, jadi tidak boleh tampil tanpa konfirmasi password.
     def reveal_secret(self, wallet_id: int, password: str) -> RevealedSecret:
+        """Dekripsi dan kembalikan seed phrase / private key wallet. Selalu minta password."""
         record = self.get_wallet(wallet_id)
         key = self._key_for(password)
         row = self.db.conn.execute(
@@ -486,6 +543,10 @@ class Vault:
             raise VaultError("Data wallet rusak dan tidak bisa dibuka.") from exc
         return RevealedSecret(kind=record.secret_type, value=plain.decode())
 
+    # === FITUR: Tanda tangan transaksi (dipakai kirim & swap) ===
+    # Dompet tidak 'mengirim' uang; ia membuat tanda tangan digital atas data transaksi dengan private key.
+    # Langkah: cek password -> buka rahasia -> bentuk akun -> pastikan alamatnya cocok -> tanda tangani.
+    # Hasilnya teks hex siap disiarkan ke jaringan; kunci tidak keluar dari fungsi ini.
     def sign_transfer(self, wallet_id: int, password: str, tx_fields: dict) -> tuple[str, str]:
         """Tanda tangani transaksi dengan kunci wallet. Selalu meminta master password.
 
@@ -499,14 +560,19 @@ class Vault:
                 account = wallet_core.account_from_mnemonic(secret.value)
             else:
                 account = wallet_core.account_from_private_key(secret.value)
+            # Pengaman: kunci hasil dekripsi harus menghasilkan alamat yang sama; kalau tidak, data tertukar/rusak.
             if account.address != record.address:
                 raise VaultError("Kunci wallet tidak cocok dengan alamatnya. Transaksi dibatalkan.")
             signed = account.sign_transaction(tx_fields)
         finally:
             secret = None   # noqa: F841 - lepaskan referensi rahasia secepat mungkin
+        # Nama atribut berbeda antar versi library eth_account (raw_transaction vs rawTransaction).
         raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
         return "0x" + bytes(raw).hex(), "0x" + bytes(signed.hash).hex()
 
+    # === FITUR: Hapus dompet ===
+    # Wajib master password. Yang dihapus hanya salinan di aplikasi ini; dana ada di blockchain dan wallet
+    # bisa diimpor lagi dengan seed/private key. Bila yang dihapus sedang aktif, pindah ke wallet yang tersisa.
     def delete_wallet(self, wallet_id: int, password: str) -> None:
         """Hapus wallet dari aplikasi. Dana tetap aman di blockchain dan bisa
         dipulihkan lagi lewat seed phrase / private key."""

@@ -4,6 +4,8 @@ Lapisan ini tidak menyentuh UI. Alurnya:
   1. `prepare_transfer`  : baca nonce, biaya gas, dan estimasi gas dari jaringan -> `TransferPlan`
   2. `Vault.sign_transfer`: tanda tangani transaksi (butuh master password, kunci tidak keluar dari vault)
   3. `broadcast`         : kirim transaksi yang sudah ditandatangani, lalu `fetch_receipt` untuk status
+
+Dipakai oleh UI kirim; memakai rpc.py (bicara ke blockchain) dan vault.py (tanda tangan).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from .networks import NETWORKS, Network
 from .rpc import RpcClient, RpcError, parse_uint
 from .tokens import Token
 
+# Gas = 'tenaga' yang dihitung jaringan; biaya = jumlah gas x harga per gas. Transfer ETH biasa selalu 21.000 gas.
 TRANSFER_SELECTOR = "a9059cbb"          # transfer(address,uint256)
 NATIVE_TRANSFER_GAS = 21_000
 GWEI = 10**9
@@ -26,6 +29,7 @@ PLAN_MAX_AGE = 120                      # detik; estimasi biaya yang lebih lama 
 SPEED_SLOW, SPEED_NORMAL, SPEED_FAST = "slow", "normal", "fast"
 SPEEDS = (SPEED_SLOW, SPEED_NORMAL, SPEED_FAST)
 SPEED_LABELS = {SPEED_SLOW: "Lambat", SPEED_NORMAL: "Normal", SPEED_FAST: "Cepat"}
+# Kecepatan = seberapa 'royal' biaya yang ditawarkan: makin besar pengali, makin cepat dimasukkan ke blok.
 # (pengali priority fee, pengali base fee) untuk EIP-1559; pengali gasPrice untuk jaringan lama (legacy)
 _EIP1559_FACTORS = {SPEED_SLOW: (1.0, 1.2), SPEED_NORMAL: (1.25, 1.5), SPEED_FAST: (2.0, 2.0)}
 _LEGACY_FACTORS = {SPEED_SLOW: 1.0, SPEED_NORMAL: 1.1, SPEED_FAST: 1.3}
@@ -38,6 +42,10 @@ class TransferError(Exception):
 # --------------------------------------------------------------------------
 # Validasi input
 # --------------------------------------------------------------------------
+# === FITUR: Kirim token - validasi input ===
+# Alamat tujuan dan jumlah diperiksa SEBELUM apa pun dikirim, karena transaksi blockchain tidak bisa dibatalkan:
+# alamat harus 40 hex, bukan alamat nol, dan checksum-nya cocok (mendeteksi salah ketik); jumlah harus > 0 dan
+# tidak melebihi desimal token.
 def normalize_recipient(text: str) -> str:
     """Rapikan alamat tujuan menjadi checksum (EIP-55). Nama ENS belum didukung."""
     raw = (text or "").strip()
@@ -71,6 +79,7 @@ def parse_amount(text: str, decimals: int) -> int:
         raise TransferError("Jumlah tidak valid.") from exc
     if value <= 0:
         raise TransferError("Jumlah harus lebih besar dari nol.")
+    # scaleb(decimals) = kali 10**decimals: 0.25 USDC (6 desimal) -> 250000 satuan terkecil. Blockchain hanya mengenal bilangan bulat.
     scaled = value.scaleb(decimals)
     if scaled != scaled.to_integral_value():
         raise TransferError(f"Token ini hanya mendukung sampai {decimals} angka di belakang koma.")
@@ -78,10 +87,12 @@ def parse_amount(text: str, decimals: int) -> int:
 
 
 def encode_transfer(to: str, amount: int) -> str:
+    """Susun data panggilan transfer(tujuan, jumlah) token ERC-20: selector + alamat (32 byte) + jumlah (32 byte), semuanya hex."""
     return "0x" + TRANSFER_SELECTOR + to.lower().removeprefix("0x").rjust(64, "0") + hex(amount)[2:].rjust(64, "0")
 
 
 def to_units(raw: int, decimals: int) -> Decimal:
+    """Kebalikan parse_amount: satuan terkecil -> jumlah yang dibaca manusia (mis. wei -> ETH)."""
     return Decimal(raw).scaleb(-decimals)
 
 
@@ -116,6 +127,7 @@ class FeeOption:
 
 @dataclass(frozen=True)
 class TransferPlan:
+    """'Rencana' transaksi hasil prepare_transfer: semua angka jaringan (nonce, gas, biaya) yang ditampilkan ke pengguna sebelum konfirmasi."""
     network: str
     token: Token
     sender: str
@@ -165,6 +177,8 @@ class TransferPlan:
 
     def tx_fields(self, speed: str) -> dict:
         """Bidang transaksi siap tanda tangan (format eth-account)."""
+        # Kirim ETH: 'to' = penerima, 'value' = jumlah. Kirim token: transaksi sebenarnya ditujukan ke KONTRAK token
+        # (value 0), dan penerima + jumlah disisipkan di 'data' lewat encode_transfer.
         amount = self.final_amount(speed)
         fee = self.fees[speed]
         if self.token.is_native:
@@ -189,9 +203,14 @@ class TransferPlan:
 
 
 def _scale(value: int, factor: float) -> int:
+    """Kalikan angka dengan pengali lalu bulatkan ke bilangan bulat terdekat."""
     return int(value * factor + 0.5)
 
 
+# === FITUR: Kirim token - estimasi biaya gas ===
+# EIP-1559 (jaringan modern): biaya maksimum = base fee blok x pengali + tip untuk penambang. Yang tertulis di
+# transaksi adalah BATAS ATAS; sisa yang tidak terpakai dikembalikan. Jaringan lama memakai satu gasPrice.
+# Tiga pilihan kecepatan (lambat/normal/cepat) hanya berbeda pada pengali tersebut.
 def build_fees(base_fee: int | None, tip: int, gas_price: int | None) -> tuple[bool, dict[str, FeeOption]]:
     if base_fee is not None:
         fees = {}
@@ -219,6 +238,7 @@ def prepare_transfer(
     Satu permintaan batch: chain ID, nonce, blok terakhir (base fee), priority fee, gasPrice,
     kode di alamat tujuan, saldo native, dan estimasi gas.
     """
+    # Pemeriksaan dasar dulu (murah, tanpa internet) sebelum bertanya ke jaringan.
     if token.network != network.key:
         raise TransferError("Token tidak cocok dengan jaringan.")
     if to.lower() == sender.lower():
@@ -233,6 +253,8 @@ def prepare_transfer(
     else:
         est_tx = {"from": sender, "to": token.address, "data": encode_transfer(to, amount)}
 
+    # Nonce = nomor urut transaksi akun ini (mencegah transaksi diputar ulang); 'pending' agar transaksi yang belum selesai ikut dihitung.
+    # eth_estimateGas = simulasi transaksi oleh node untuk memperkirakan gas yang dipakai.
     (chain, nonce_r, block_r, tip_r, price_r, code_r, native_r, gas_r) = rpc.batch([
         ("eth_chainId", []),
         ("eth_getTransactionCount", [sender, "pending"]),
@@ -250,6 +272,7 @@ def prepare_transfer(
         nonce = parse_uint(nonce_r)
     except RpcError as exc:
         raise TransferError("Respons jaringan tidak valid.") from exc
+    # Pengaman: pastikan server RPC benar-benar jaringan yang dimaksud, supaya transaksi tidak berjalan di jaringan lain.
     if chain_id != network.chain_id:
         raise TransferError(
             f"RPC mengaku jaringan dengan chain ID {chain_id}, padahal {network.name} adalah {network.chain_id}. "
@@ -305,6 +328,9 @@ def prepare_transfer(
 # --------------------------------------------------------------------------
 # Kirim & pantau
 # --------------------------------------------------------------------------
+# === FITUR: Kirim token - menyiarkan & memantau ===
+# Transaksi yang sudah ditandatangani (vault.sign_transfer) dikirim ke jaringan lewat eth_sendRawTransaction dan
+# dibalas hash transaksi. Setelah itu status dipantau lewat 'receipt' (struk) yang baru ada setelah masuk blok.
 def broadcast(rpc: RpcClient, raw_tx: str) -> str:
     """Kirim transaksi bertanda tangan; kembalikan hash transaksi."""
     try:
@@ -318,6 +344,7 @@ def broadcast(rpc: RpcClient, raw_tx: str) -> str:
 
 @dataclass(frozen=True)
 class Receipt:
+    """Struk transaksi yang sudah masuk blok: berhasil atau tidak, dan nomor bloknya."""
     success: bool
     block: int | None
 
@@ -331,6 +358,7 @@ def fetch_receipt(rpc: RpcClient, tx_hash: str) -> Receipt | None:
     if not isinstance(data, dict):
         return None
     try:
+        # status 1 = sukses, 0 = gagal (dieksekusi tetapi dibatalkan kontrak; gas tetap terpotong).
         status = parse_uint(data.get("status"))
         block = parse_uint(data.get("blockNumber"))
     except RpcError:
@@ -339,5 +367,6 @@ def fetch_receipt(rpc: RpcClient, tx_hash: str) -> Receipt | None:
 
 
 def explorer_tx_url(network: str, tx_hash: str) -> str:
+    """Tautan halaman transaksi di block explorer (kosong bila jaringan tak punya explorer)."""
     base = NETWORKS[network].explorer
     return f"{base}/tx/{tx_hash}" if base else ""

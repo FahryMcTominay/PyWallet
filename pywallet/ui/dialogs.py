@@ -1,4 +1,12 @@
-"""Dialog CRUD wallet: buat, impor, ganti nama, lihat rahasia, hapus, terima."""
+"""Dialog CRUD wallet: buat, impor, ganti nama, lihat rahasia, hapus, terima.
+
+File ini berisi kotak-kotak kecil untuk mengelola dompet, plus dua kelas dasar yang dipakai juga oleh file lain
+(send_dialog.py, swap_screen.py, history_dialog.py, ...). MainWindow (main_window.py) yang membuka semuanya.
+  BaseDialog = jendela dialog kecil.  ScreenBase = layar penuh di dalam jendela utama (dasar Kirim/Swap/Terima).
+  PasswordDialog = minta password.  SecretDialog = tampilkan seed/private key.
+  CreateWalletDialog / ImportWalletDialog = buat / impor dompet.  RenameDialog / DeleteWalletDialog = ganti nama / hapus.
+  ReceiveDialog = layar Terima (QR + alamat).
+"""
 from __future__ import annotations
 
 import random
@@ -41,6 +49,7 @@ USER_ERRORS = (VaultError, InvalidSecret)
 
 
 def button(text: str, name: str | None = None) -> QPushButton:
+    """Buat tombol standar aplikasi. `name` memilih gaya warnanya (mis. "primary") lewat stylesheet di theme.py."""
     b = QPushButton(text)
     if name:
         b.setObjectName(name)
@@ -53,17 +62,20 @@ class _Helpers:
 
     @staticmethod
     def error_label() -> QWidget:
+        """Label merah untuk pesan galat; tersembunyi sampai ada pesan."""
         lb = label("", "error", wrap=True)
         lb.hide()
         return lb
 
     @staticmethod
     def show_error(lb, text: str) -> None:
+        """Isi label galat; teks kosong = sembunyikan."""
         lb.setText(text)
         lb.setVisible(bool(text))
 
     @staticmethod
     def button_row(*buttons: QPushButton) -> QHBoxLayout:
+        """Susun tombol rata kanan dalam satu baris (Batal di kiri, tombol utama di kanan)."""
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addStretch(1)
@@ -85,6 +97,7 @@ class BaseDialog(_Helpers, QDialog):
         self.root.setSpacing(14)
 
     def showEvent(self, event) -> None:
+        """Dipanggil Qt saat dialog tampil: perbesar tinggi bila teks yang membungkus baris terpotong."""
         super().showEvent(event)
         # Pastikan tinggi cukup untuk teks yang membungkus baris (hindari teks terpotong).
         needed = self.layout().totalHeightForWidth(self.width())
@@ -106,6 +119,8 @@ class ScreenBase(_Helpers, QWidget):
     saat layar selesai (kode 1 = diterima, 0 = dibatalkan).
     """
 
+    # Signal "layar ini sudah selesai". MainWindow.open_screen menyambungkannya untuk menutup layar; SwapTab
+    # memakainya untuk tahu kapan form swap selesai. Kode: 1 = diterima, 0 = dibatalkan.
     finished = Signal(int)
 
     def __init__(
@@ -179,18 +194,22 @@ class ScreenBase(_Helpers, QWidget):
         self.reject()
 
     def done(self, result: int) -> None:
+        """Selesaikan layar sekali saja (pemanggilan kedua diabaikan) lalu umumkan lewat sinyal `finished`."""
         if self._finished:
             return
         self._finished = True
         self.finished.emit(result)
 
     def accept(self) -> None:
+        """Selesai dengan sukses (kode 1), meniru QDialog.accept."""
         self.done(1)
 
     def reject(self) -> None:
+        """Selesai karena dibatalkan (kode 0), meniru QDialog.reject."""
         self.done(0)
 
     def keyPressEvent(self, event) -> None:
+        """Tombol Esc = sama dengan menekan ←."""
         if event.key() == Qt.Key.Key_Escape:
             self.go_back()
             return
@@ -198,13 +217,16 @@ class ScreenBase(_Helpers, QWidget):
 
     # Tinggi layar ditentukan oleh jendela utama, bukan isinya; pemanggilan lama (dari versi dialog) diabaikan.
     def adjustSize(self) -> None:
+        """Pengganti QWidget.adjustSize yang sengaja tidak mengubah ukuran (lihat komentar di atas)."""
         self.updateGeometry()
 
     def fit_to_content(self) -> None:
+        """Tidak melakukan apa-apa selain memberi tahu tata letak; sengaja, karena layar mengikuti ukuran jendela."""
         self.updateGeometry()
 
 
 def word_grid(words: list[str], columns: int = 3) -> QWidget:
+    """Tampilkan daftar kata seed phrase sebagai kotak bernomor ("1. kata") dalam grid 3 kolom."""
     host = QWidget()
     grid = QGridLayout(host)
     grid.setContentsMargins(0, 0, 0, 0)
@@ -253,6 +275,7 @@ class PasswordDialog(BaseDialog):
         self.field.setFocus()
 
     def _submit(self) -> None:
+        """Jalankan `action` dengan password yang diketik. Password salah -> dialog tetap terbuka; benar -> tutup (accept)."""
         pw = self.field.text()
         if not pw:
             self.show_error(self.err, "Masukkan master password.")
@@ -273,7 +296,16 @@ class PasswordDialog(BaseDialog):
 # ==========================================================================
 # Tampilkan seed phrase / private key
 # ==========================================================================
+# === FITUR: Lihat seed phrase / private key (tampilan) ===
+# MainWindow.view_secret meminta master password dulu lewat PasswordDialog; baru bila benar kelas ini dibuka. Isinya:
+# peringatan jangan dibagikan, 12 kata (atau private key), tombol Salin, dan hitung mundur tutup otomatis
+# (SECRET_VIEW_TIMEOUT detik). Saat ditutup, salinan rahasia di memori dikosongkan.
 class SecretDialog(BaseDialog):
+    """Menampilkan seed phrase (12 kata) atau private key dompet, dengan peringatan dan hitung mundur tutup otomatis.
+
+    Dipanggil MainWindow.view_secret setelah password terbukti benar. Rahasia dihapus dari memori saat ditutup (`done`).
+    """
+
     def __init__(self, wallet: WalletRecord, secret: RevealedSecret, parent: QWidget | None = None):
         is_seed = secret.kind == SECRET_MNEMONIC
         kind_name = "Seed Phrase" if is_seed else "Private Key"
@@ -319,9 +351,11 @@ class SecretDialog(BaseDialog):
         self._update_countdown()
 
     def _update_countdown(self) -> None:
+        """Tulis sisa waktu sebelum layar tertutup sendiri."""
         self.countdown.setText(f"Layar ini tertutup otomatis dalam {self._remaining} detik.")
 
     def _tick(self) -> None:
+        """Dipanggil timer tiap detik: kurangi hitung mundur; habis -> tutup otomatis."""
         self._remaining -= 1
         if self._remaining <= 0:
             self.accept()
@@ -329,6 +363,7 @@ class SecretDialog(BaseDialog):
         self._update_countdown()
 
     def done(self, result: int) -> None:
+        """Saat ditutup (tombol, Esc, atau waktu habis): hentikan timer dan hapus salinan rahasia dari memori."""
         self._timer.stop()
         self._secret = ""
         super().done(result)
@@ -338,6 +373,11 @@ class SecretDialog(BaseDialog):
 # Buat wallet baru
 # ==========================================================================
 class CreateWalletDialog(BaseDialog):
+    """Dialog buat dompet baru dalam tiga langkah (halaman) di dalam satu QStackedWidget.
+
+    Langkah: nama -> catat seed -> verifikasi + password. Alur lengkapnya dijelaskan di blok FITUR di bawah.
+    """
+
     def __init__(self, vault: Vault, parent: QWidget | None = None):
         super().__init__("Buat Wallet Baru", parent, 500)
         self.vault = vault
@@ -352,6 +392,10 @@ class CreateWalletDialog(BaseDialog):
         self.stack.addWidget(self._page_seed())
         self.stack.addWidget(self._page_verify())
 
+    # === FITUR: Buat dompet baru ===
+    # Langkah 1 beri nama -> 2 catat 12 kata seed phrase yang dibuat acak saat dialog dibuka -> 3 verifikasi dengan
+    # mengetik 3 kata yang dipilih acak + master password. Hanya bila cocok, vault.create_wallet mengenkripsi dan
+    # menyimpannya. Seed dihapus dari memori di `done`.
     # --- langkah 1: nama --------------------------------------------------
     def _page_name(self) -> QWidget:
         page = QWidget()
@@ -376,6 +420,7 @@ class CreateWalletDialog(BaseDialog):
         return page
 
     def _to_seed(self) -> None:
+        """Periksa nama (tidak kosong, belum dipakai dompet lain) lalu lanjut ke halaman catat seed."""
         try:
             name = validate_name(self.name_edit.text())
         except VaultError as exc:
@@ -456,6 +501,7 @@ class CreateWalletDialog(BaseDialog):
         return page
 
     def _create(self) -> None:
+        """Cocokkan 3 kata verifikasi, lalu simpan dompet terenkripsi dengan master password; salah -> tampilkan galat."""
         guesses = [e.text().strip().lower() for e in self._check_edits]
         expected = [self._words[i] for i in self._check_idx]
         if guesses != expected:
@@ -477,6 +523,7 @@ class CreateWalletDialog(BaseDialog):
         self.accept()
 
     def done(self, result: int) -> None:
+        """Hapus seed phrase dari memori saat dialog ditutup, apa pun hasilnya."""
         self._mnemonic = ""
         self._words = []
         super().done(result)
@@ -486,6 +533,11 @@ class CreateWalletDialog(BaseDialog):
 # Impor wallet
 # ==========================================================================
 class ImportWalletDialog(BaseDialog):
+    """Dialog impor dompet yang sudah ada, dengan seed phrase (12 kata) atau private key."""
+
+    # === FITUR: Impor dompet ===
+    # Pilih mode lewat dua tombol (Seed phrase / Private key) -> isi nama + rahasianya + master password -> vault
+    # memvalidasi dan menyimpan terenkripsi. Dompet yang pernah dihapus bisa diimpor kembali dengan cara ini.
     def __init__(self, vault: Vault, parent: QWidget | None = None):
         super().__init__("Impor Wallet", parent, 500)
         self.vault = vault
@@ -541,6 +593,7 @@ class ImportWalletDialog(BaseDialog):
         self.root.addLayout(self.button_row(cancel, self.ok))
 
     def _switch(self, idx: int) -> None:
+        """Tukar kolom isian antara seed phrase (0) dan private key (1)."""
         self._mode = idx
         self.seed_edit.setVisible(idx == 0)
         self.key_edit.setVisible(idx == 1)
@@ -548,6 +601,7 @@ class ImportWalletDialog(BaseDialog):
         self.adjustSize()
 
     def _submit(self) -> None:
+        """Impor dompet sesuai mode yang dipilih; isian rahasia dikosongkan setelah berhasil."""
         pw = self.pw_field.text()
         if not pw:
             self.show_error(self.err, "Masukkan master password.")
@@ -574,6 +628,8 @@ class ImportWalletDialog(BaseDialog):
 # Ganti nama
 # ==========================================================================
 class RenameDialog(BaseDialog):
+    """Dialog kecil untuk mengganti nama dompet (nama hanya tampil di aplikasi ini)."""
+
     def __init__(self, vault: Vault, wallet: WalletRecord, parent: QWidget | None = None):
         super().__init__("Ganti Nama Wallet", parent, 400)
         self.vault = vault
@@ -595,6 +651,7 @@ class RenameDialog(BaseDialog):
         self.edit.setFocus()
 
     def _save(self) -> None:
+        """Simpan nama baru; vault menolak bila kosong, terlalu panjang, atau sudah dipakai."""
         try:
             self.updated = self.vault.rename_wallet(self.wallet.id, self.edit.text())
         except USER_ERRORS as exc:
@@ -607,6 +664,11 @@ class RenameDialog(BaseDialog):
 # Hapus wallet
 # ==========================================================================
 class DeleteWalletDialog(BaseDialog):
+    """Dialog hapus dompet dengan pengaman berlapis: centang cadangan, ketik nama dompet, dan master password.
+
+    Tombol "Hapus Wallet" baru menyala setelah ketiganya terpenuhi (lihat `_refresh`). `deleted` jadi True bila berhasil.
+    """
+
     def __init__(self, vault: Vault, wallet: WalletRecord, parent: QWidget | None = None):
         super().__init__("Hapus Wallet", parent, 480)
         self.vault = vault
@@ -650,6 +712,7 @@ class DeleteWalletDialog(BaseDialog):
         self.pw_field.returnPressed.connect(self._delete)
 
     def _refresh(self, *_args) -> None:
+        """Nyalakan tombol hapus hanya jika ketiga syarat pengaman terpenuhi."""
         self.ok.setEnabled(
             self.backup_check.isChecked()
             and self.name_edit.text() == self.wallet.name
@@ -657,6 +720,7 @@ class DeleteWalletDialog(BaseDialog):
         )
 
     def _delete(self) -> None:
+        """Hapus dompet dari database setelah password diverifikasi vault (dana di blockchain tidak terpengaruh)."""
         if not self.ok.isEnabled():
             return
         try:
@@ -676,6 +740,12 @@ class DeleteWalletDialog(BaseDialog):
 # Terima
 # ==========================================================================
 class ReceiveDialog(ScreenBase):
+    """Layar Terima: kode QR dan alamat dompet aktif, tombol salin alamat."""
+
+    # === FITUR: Terima (QR) ===
+    # Orang lain memindai QR atau menyalin alamat ini untuk mengirim kripto ke dompet aktif. Tidak ada password
+    # karena hanya menampilkan alamat publik (aman dibagikan). QR digambar oleh QRWidget (widgets.py) dari teks alamat.
+    # Catatan jaringan ditampilkan agar pengirim memakai jaringan yang sama (alamat EVM sama di semua jaringan).
     def __init__(self, wallet: WalletRecord, network_label: str, parent: QWidget | None = None):
         super().__init__("Terima", parent, 420)
         title = label(f"Terima ke “{wallet.name}”", "heading")

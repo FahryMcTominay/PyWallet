@@ -1,3 +1,7 @@
+"""Foto profil wallet: impor (potong tengah + kecilkan), penolakan file tidak aman, dan migrasi database lama.
+
+Penting agar foto pengguna tidak merusak aplikasi dan wallet lama tidak hilang saat skema database naik versi.
+"""
 import os
 import sqlite3
 
@@ -20,6 +24,7 @@ MNEMONIC = "test test test test test test test test test test test junk"
 
 @pytest.fixture(scope="module", autouse=True)
 def app():
+    """Satu aplikasi Qt untuk seluruh file (Qt hanya boleh punya satu QApplication)."""
     return QApplication.instance() or QApplication([])
 
 

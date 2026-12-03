@@ -1,4 +1,8 @@
-"""Klien JSON-RPC EVM: batch + failover antar endpoint, dan pembacaan saldo."""
+"""Klien JSON-RPC EVM: bicara langsung dengan node blockchain (batch + failover antar endpoint) dan membaca saldo.
+
+RPC = 'telepon' ke server blockchain untuk bertanya (saldo, info token) atau mengirim transaksi.
+Dipakai portfolio.py, tx.py, swap.py, dan history.py; alamat servernya dari networks.py, HTTP dari httpclient.py.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +11,7 @@ from typing import Any, Sequence
 from .httpclient import HttpClient, HttpError
 from .tokens import Token
 
+# 'Selector' = 4 byte pertama hash nama fungsi kontrak; ia memberi tahu kontrak fungsi mana yang dipanggil.
 BALANCE_OF_SELECTOR = "0x70a08231"
 NAME_SELECTOR = "0x06fdde03"       # name()
 SYMBOL_SELECTOR = "0x95d89b41"     # symbol()
@@ -14,14 +19,17 @@ DECIMALS_SELECTOR = "0x313ce567"   # decimals()
 
 
 class RpcError(Exception):
+    """Galat saat bicara dengan node (semua server gagal, respons aneh, atau node menolak)."""
     pass
 
 
 def encode_balance_of(address: str) -> str:
+    """Susun data panggilan balanceOf(alamat): selector + alamat yang diisi nol di kiri sampai 64 hex (32 byte, aturan ABI)."""
     return BALANCE_OF_SELECTOR + address.lower().removeprefix("0x").rjust(64, "0")
 
 
 def parse_uint(value: Any) -> int:
+    """Ubah angka hex dari node (mis. '0x1bc16d674ec80000') menjadi bilangan bulat; kosong dianggap 0."""
     if value in (None, "0x", ""):
         return 0
     if not isinstance(value, str):
@@ -33,6 +41,7 @@ def parse_uint(value: Any) -> int:
 
 
 class RpcClient:
+    """Pengirim permintaan JSON-RPC ke satu jaringan, dengan daftar server cadangan (failover)."""
     def __init__(self, http: HttpClient, urls: Sequence[str], timeout: float = 8.0):
         self.http = http
         self.urls = tuple(urls)
@@ -54,6 +63,7 @@ class RpcClient:
         return err.get("message", "galat RPC") if isinstance(err, dict) else str(err)
 
     def call(self, method: str, params: list) -> Any:
+        """Satu permintaan RPC; kembalikan isi 'result' atau lempar RpcError."""
         resp = self._post({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
         if not isinstance(resp, dict):
             raise RpcError("Respons RPC tidak valid.")
@@ -92,6 +102,10 @@ class RpcClient:
         return out
 
 
+# === FITUR: Membaca saldo dari blockchain ===
+# Semua saldo diminta sekaligus dalam satu paket (batch) agar cepat. ETH dibaca dengan eth_getBalance;
+# token ERC-20 dengan eth_call ke fungsi balanceOf(alamat) milik kontrak token. Hasilnya angka bulat dalam
+# satuan terkecil (mis. wei); pembagian dengan 10**desimal dilakukan di portfolio.py.
 def fetch_balances(rpc: RpcClient, address: str, tokens: Sequence[Token]) -> dict[str, int | RpcError]:
     """Saldo mentah (satuan terkecil) per token. Kegagalan satu token tidak menggagalkan yang lain."""
     calls: list[tuple[str, list]] = []
@@ -118,6 +132,7 @@ def fetch_balances(rpc: RpcClient, address: str, tokens: Sequence[Token]) -> dic
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class TokenInfo:
+    """Nama, simbol, dan desimal token yang dibaca dari kontraknya."""
     address: str
     name: str
     symbol: str
@@ -128,6 +143,7 @@ def decode_abi_string(result: Any) -> str:
     """Terjemahkan hasil eth_call yang berisi string (name/symbol).
 
     Dua bentuk ada di alam liar: string dinamis standar ABI, dan bytes32 pada token lama (mis. MKR).
+    String dinamis ABI tersusun: 32 byte 'offset' (posisi teks) + 32 byte panjang + isi teks.
     """
     if not isinstance(result, str) or not result.startswith("0x"):
         raise RpcError("Respons tidak valid.")
@@ -151,6 +167,9 @@ def decode_abi_string(result: Any) -> str:
     return "".join(ch for ch in text if ch.isprintable()).strip()
 
 
+# === FITUR: Token kustom (membaca info token dari kontrak) ===
+# Dari contract address saja, aplikasi bertanya ke blockchain: apakah di sana ada kode kontrak (eth_getCode),
+# lalu nama/simbol/desimal token. Ini memastikan alamat benar-benar token ERC-20 sebelum disimpan.
 def fetch_token_info(rpc: RpcClient, address: str) -> TokenInfo:
     """Baca info token ERC-20 langsung dari blockchain. `address` harus sudah berformat checksum.
 

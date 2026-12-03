@@ -1,4 +1,8 @@
-"""Harga pasar dari API bursa (Binance, endpoint publik tanpa API key) dan kurs USD -> IDR."""
+"""Harga pasar dari API bursa (Binance, endpoint publik tanpa API key) dan kurs USD -> IDR.
+
+Hasilnya dipakai portfolio.py untuk menghitung nilai aset, dan swap.py untuk membandingkan harga kutipan.
+Permintaan internet dilakukan lewat httpclient.py.
+"""
 from __future__ import annotations
 
 import json
@@ -23,18 +27,25 @@ PERSISTED_PRICE_MAX_AGE = 24 * 3600  # harga tersimpan di database dipakai sebag
 
 @dataclass(frozen=True)
 class Quote:
+    """Satu harga pasar: dalam USD, plus perubahan 24 jam."""
     usd: float
     change_pct: float | None   # perubahan 24 jam dalam persen
 
 
 @dataclass
 class CustomPrices:
+    """Hasil pencarian harga token kustom (harga, ID koin baru yang ditemukan, dan harga segar untuk cache)."""
     quotes: dict[str, Quote] = field(default_factory=dict)       # alamat (huruf kecil) -> harga
     resolved: dict[str, str] = field(default_factory=dict)       # alamat (huruf kecil) -> ID koin yang baru ditemukan
     fresh: dict[str, tuple[float, float | None, float]] = field(default_factory=dict)   # ID koin -> (usd, perubahan, waktu)
 
 
+# === FITUR: Harga pasar ===
+# Harga token utama (ETH, USDT, dll.) diambil dari API publik Binance dengan pasangan seperti 'ETHUSDT'.
+# Token kustom dicari di CoinGecko lewat contract address. Bila internet/API gagal, ada harga cadangan
+# (stablecoin = 1 USD, atau harga tersimpan), supaya total aset tidak mendadak kosong. Kurs IDR dari Binance, lalu open.er-api.
 class PriceService:
+    """Pengambil harga dari bursa; menyimpan cache sementara agar tidak melewati batas permintaan API."""
     def __init__(self, http: HttpClient, hosts: tuple[str, ...] = BINANCE_HOSTS):
         self.http = http
         self.hosts = hosts
@@ -48,6 +59,7 @@ class PriceService:
         return {**params, "x_cg_demo_api_key": self.coingecko_key} if self.coingecko_key else params
 
     def _get(self, path: str, params: dict[str, str]) -> Any:
+        """GET ke host Binance pertama yang menjawab (host kedua sebagai cadangan)."""
         last: Exception | None = None
         for host in self.hosts:
             try:
@@ -58,6 +70,7 @@ class PriceService:
 
     @staticmethod
     def _parse_quote(item: dict) -> Quote:
+        """Ubah satu item ticker Binance (teks) menjadi Quote (angka)."""
         return Quote(float(item["lastPrice"]), float(item["priceChangePercent"]))
 
     def quotes(self, symbols: Iterable[str]) -> dict[str, Quote]:
@@ -211,6 +224,7 @@ class PriceService:
 
     @staticmethod
     def _parse_simple(item) -> Quote | None:
+        """Ubah item CoinGecko 'simple price' menjadi Quote; None bila harga tidak ada atau tidak masuk akal (<= 0)."""
         try:
             usd = float(item["usd"])
             if usd <= 0:

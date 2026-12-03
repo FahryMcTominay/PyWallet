@@ -9,6 +9,10 @@ from pywallet.networks import NETWORKS
 
 
 class FakeHttp:
+    """Pengganti klien HTTP: setiap URL dijawab oleh fungsi yang didaftarkan tes; URL tak terdaftar dianggap "down".
+
+    Semua panggilan dicatat di `calls` supaya tes bisa memeriksa server mana yang dihubungi."""
+
     def __init__(self):
         self.post_handlers: dict[str, Callable[[Any], Any]] = {}
         self.get_handlers: dict[str, Callable[[str, dict | None], Any]] = {}
@@ -103,6 +107,7 @@ def install_standard(fake: FakeHttp, mode: str = "mainnet", **kwargs):
 
 
 def rpc_urls(network: str):
+    """Daftar URL RPC milik jaringan (kunci handler di FakeHttp)."""
     return NETWORKS[network].rpc_urls
 
 
@@ -110,12 +115,14 @@ def rpc_urls(network: str):
 # Blockchain palsu dengan kontrak token ERC-20 (name / symbol / decimals / balanceOf)
 # --------------------------------------------------------------------------
 def abi_string(text: str) -> str:
+    """Meng-encode teks ke format string ABI Ethereum (offset + panjang + data), seperti jawaban kontrak token asli."""
     raw = text.encode()
     padded = raw + b"\x00" * (-len(raw) % 32)
     return "0x" + (32).to_bytes(32, "big").hex() + len(raw).to_bytes(32, "big").hex() + padded.hex()
 
 
 def abi_bytes32(text: str) -> str:
+    """Encode ala token lama (mis. MKR) yang mengembalikan nama/simbol sebagai bytes32, bukan string."""
     return "0x" + text.encode().ljust(32, b"\x00").hex()
 
 

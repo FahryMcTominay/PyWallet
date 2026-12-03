@@ -1,5 +1,8 @@
 """Jaringan EVM yang didukung dan pengelompokan mode (Mainnet / Testnet).
 
+File ini hanya berisi data (alamat server, chain ID, dll.). Dipakai oleh rpc.py, tokens.py, history.py,
+swap.py, dan UI untuk tahu "jaringan apa saja yang tersedia dan di mana alamat servernya".
+
 URL RPC di bawah adalah endpoint publik gratis (tanpa API key). Endpoint publik bisa dibatasi
 laju permintaannya atau sewaktu-waktu berubah; urutannya dicoba satu per satu (failover).
 """
@@ -10,6 +13,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Network:
+    """Data satu jaringan blockchain. `chain_id` adalah nomor identitas jaringan (dicek saat kirim agar transaksi tidak nyasar)."""
     key: str
     name: str
     chain_id: int
@@ -24,6 +28,7 @@ class Network:
     history_api: str = ""  # API riwayat (format Etherscan: module=account&action=txlist), tanpa API key
 
 
+# Semua jaringan yang didukung. Kunci dict (mis. "base") dipakai di banyak file sebagai pengenal jaringan.
 NETWORKS: dict[str, Network] = {
     "ethereum": Network(
         key="ethereum",
@@ -78,6 +83,7 @@ NETWORKS: dict[str, Network] = {
 MODE_MAINNET = "mainnet"
 MODE_TESTNET = "testnet"
 
+# Mode = pilihan pengguna di aplikasi (Mainnet uang asli / Testnet uang percobaan); tiap mode berisi beberapa jaringan.
 MODES: dict[str, tuple[str, ...]] = {
     MODE_MAINNET: ("ethereum", "base"),
     MODE_TESTNET: ("sepolia",),
@@ -91,4 +97,5 @@ MODE_DETAIL = {
 
 
 def networks_for_mode(mode: str) -> list[Network]:
+    """Daftar objek Network milik sebuah mode."""
     return [NETWORKS[k] for k in MODES[mode]]

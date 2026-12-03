@@ -15,17 +15,20 @@ from pywallet.ui import decor, theme  # noqa: E402
 
 @pytest.fixture(scope="module")
 def app():
+    """Satu aplikasi Qt untuk file ini; diperlukan agar QPainter/QImage bisa dipakai."""
     return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture(autouse=True)
 def restore_flag():
+    """Mengembalikan saklar motif latar ke nilai semula setelah tiap tes (saklarnya global)."""
     before = decor.ENABLED
     yield
     decor.set_enabled(before)
 
 
 def _render(kind, w=460, h=840):
+    """Melukis latar halaman `kind` ke gambar di memori (tanpa layar) untuk diperiksa pikselnya."""
     img = QImage(w, h, QImage.Format.Format_RGB32)
     img.fill(QColor(theme.BG))
     p = QPainter(img)
@@ -44,6 +47,7 @@ def test_backdrop_draws_something_but_not_everything(app, kind):
     assert 0.02 < changed / total < 0.6      # ada motif, tetapi tidak memenuhi seisi latar
 
 
+# menguji bahwa saat dimatikan, latar tetap polos tanpa satu pun motif
 def test_disabled_backdrop_leaves_background_untouched(app):
     decor.set_enabled(False)
     img = _render("lobby")
@@ -52,6 +56,7 @@ def test_disabled_backdrop_leaves_background_untouched(app):
 
 
 def _painted(draw, w=160, h=160):
+    """Menjalankan fungsi gambar pada kanvas transparan; mengembalikan jumlah piksel yang tergambar."""
     img = QImage(w, h, QImage.Format.Format_ARGB32)
     img.fill(0)
     p = QPainter(img)

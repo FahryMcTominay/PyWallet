@@ -73,6 +73,42 @@ dites tanpa layar (`tests/test_vault.py`), dan kamu bisa mengubah tampilan tanpa
 
 ---
 
+## 1b. Peta fitur -> kode: "fitur ini ada di mana?"
+
+Di dalam kode, setiap fitur penting ditandai dengan komentar berbentuk `# === FITUR: nama fitur ===` diikuti penjelasan
+singkat. Cari tanda itu (Ctrl+F di editor: `=== FITUR`) untuk melompat ke bagian yang kamu cari. Setiap file juga
+diawali penjelasan "file ini untuk apa", dan fungsi pentingnya punya docstring (teks dalam `""" """`).
+
+Aturan praktis: **file di `pywallet/` = logika (tanpa tampilan)**, **file di `pywallet/ui/` = tampilan**.
+Hampir setiap fitur punya pasangan: satu bagian logika dan satu bagian tampilan.
+
+| Fitur | Logika (cara kerjanya) | Tampilan (yang kamu lihat) |
+|---|---|---|
+| Master password (buat, buka, jeda 5 menit) | `vault.py`, `crypto.py`, `config.py` | `ui/pages.py` (Setup, Unlock), `ui/main_window.py` |
+| Buat dompet baru | `wallet_core.py`, `vault.py` (menyimpan) | `ui/dialogs.py`, `ui/main_window.py` |
+| Impor dompet (12 kata / private key) | `wallet_core.py`, `vault.py` | `ui/dialogs.py` |
+| Ganti dompet, ganti nama, hapus | `vault.py` | menu nama dompet di `ui/pages.py`, dialog di `ui/dialogs.py` |
+| Lihat seed phrase / private key | `vault.py` (butuh password) | `ui/dialogs.py` |
+| Foto profil | `avatars.py` | `ui/widgets.py` (`Avatar`), `ui/pages.py` |
+| Membaca saldo dari blockchain | `rpc.py`, `portfolio.py` | tab Wallet di `ui/pages.py` |
+| Harga pasar dan total aset (USD/IDR/ETH) | `prices.py`, `portfolio.py`, `formatting.py` | tab Wallet di `ui/pages.py` |
+| Daftar token, tambah token, detail token | `tokens.py`, `rpc.py`, `vault.py` | `ui/token_dialogs.py`, logo di `ui/widgets.py` |
+| Terima (alamat + QR) | `vault.py` | `ui/dialogs.py` |
+| Kirim token | `tx.py`, `vault.py` (tanda tangan) | `ui/send_dialog.py` |
+| Swap token | `swap.py`, `vault.py` (tanda tangan) | `ui/swap_screen.py` (`SwapScreen`, `SwapTab`) |
+| Riwayat transaksi | `history.py`, `db.py` (catatan lokal) | `ui/history_dialog.py` |
+| Opsi Pengembang (API key) | `vault.py`, `prices.py`, `history.py` | `ui/dev_options.py` |
+| Tema warna Lynette, motif latar | - | `ui/theme.py`, `ui/decor.py`, `ui/icons.py` |
+| Navigasi bawah dan animasi geser | - | `ui/pages.py` (`HomePage`), `ui/widgets.py` (`SlideStack`) |
+| Alur buka aplikasi dan penyambung semua fitur | - | `ui/main_window.py` |
+
+### Cara menemukan "kodingan yang ini untuk apa"
+
+1. Buka file yang cocok dari tabel di atas, lalu baca paragraf pembuka (docstring file) untuk gambaran umum.
+2. Cari `=== FITUR` untuk melompat ke bagian fitur yang kamu cari; di bawah tandanya ada penjelasan langkah demi langkah.
+3. Di dalam fungsi, komentar `#` di sampingnya menjelaskan baris yang membingungkan (rumus, hex, alasan keamanan).
+4. Ingin tahu apakah suatu bagian benar? Lihat tes di folder `tests/` (nama file tes sama dengan fiturnya, mis. `test_send.py`).
+
 ## 2. Tiga konsep Qt yang dipakai di mana-mana
 
 ### a. Widget = kotak di layar

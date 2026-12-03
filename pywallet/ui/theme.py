@@ -6,9 +6,14 @@ Tema bernuansa kucing dengan palette yang diambil dari gambar referensi pengguna
   teal (pita utama)          -> ACCENT
   abu-abu pucat (rambut)     -> TEXT
 Warna lain (garis halus, bahaya, sukses, bintang) hanya pelengkap agar keterbacaan terjaga.
+
+Semua file UI mengambil warna dari sini; `build_qss` dipasang sekali pada aplikasi (main.py).
 """
 from __future__ import annotations
 
+# === FITUR: Tema warna Lynette ===
+# Lima warna inti di bawah meniru karakter Lynette (Genshin Impact): abu-abu gelap bajunya, teal dan biru
+# tua kehijauan pitanya, abu-abu pucat rambutnya. Mengganti nilai di sini mengubah warna seluruh aplikasi.
 # --- Palette inti -------------------------------------------------------------
 BG = "#1D2124"            # latar utama: abu-abu gelap
 SURFACE = "#10414E"       # kartu, panel: biru tua kehijauan (gelap)
@@ -31,17 +36,24 @@ MUTED_HEX = "#9AA6A8"
 
 def rgba(hex_color: str, alpha: int) -> str:
     """'#RRGGBB' + alpha 0..255 -> string rgba() untuk QSS."""
+    # ambil pasangan hex ke-1,2 / 3,4 / 5,6 lalu ubah ke angka 0..255 (merah, hijau, biru)
     h = hex_color.lstrip("#")
     r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
     return f"rgba({r}, {g}, {b}, {alpha})"
 
 
-MUTED = rgba(TEXT, 190)
+MUTED = rgba(TEXT, 190)     # teks sekunder: warna teks utama dibuat agak transparan (190 dari 255)
 
 FONT_STACK = '"Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", sans-serif'
 
 
 def build_qss() -> str:
+    """Menyusun satu stylesheet (QSS, mirip CSS) untuk seluruh aplikasi.
+
+    Selektor `#nama` cocok dengan `setObjectName("nama")` pada widget; `:hover`/`:pressed`/`:checked`/`:disabled`
+    adalah keadaan widget. Tanda `{{` dan `}}` ganda diperlukan karena teks ini f-string.
+    """
+    # Catatan: nilai warna di bawah memakai konstanta di atas, jadi mengganti palette otomatis mengubah semua gaya.
     return f"""
 * {{
     font-family: {FONT_STACK};
