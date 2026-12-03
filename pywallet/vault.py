@@ -104,13 +104,13 @@ def validate_name(name: str) -> str:
     return cleaned
 
 
-def validate_api_key(key: str) -> str:
-    """API key Blockscout PRO: huruf/angka/_/- saja, agar tidak bisa menyelipkan karakter ke URL."""
+def validate_api_key(key: str, source: str = "dev.blockscout.com") -> str:
+    """API key (Blockscout PRO, CoinGecko): huruf/angka/_/- saja, agar tidak bisa menyelipkan karakter ke URL."""
     cleaned = (key or "").strip()
     if not cleaned:
         raise VaultError("API key tidak boleh kosong.")
     if len(cleaned) > 128 or any(not (c.isascii() and (c.isalnum() or c in "_-")) for c in cleaned):
-        raise VaultError("API key tidak valid. Salin ulang dari dev.blockscout.com (huruf, angka, _ dan - saja).")
+        raise VaultError(f"API key tidak valid. Salin ulang dari {source} (huruf, angka, _ dan - saja).")
     return cleaned
 
 
@@ -463,6 +463,13 @@ class Vault:
     def set_history_api_key(self, key: str | None) -> None:
         """Simpan (atau hapus bila None/kosong) API key untuk riwayat. Bukan rahasia wallet, tapi jangan dibagikan."""
         self.set_pref("history_api_key", validate_api_key(key) if key and key.strip() else "")
+
+    def get_coingecko_api_key(self) -> str:
+        return self.get_pref("coingecko_api_key", "") or ""
+
+    def set_coingecko_api_key(self, key: str | None) -> None:
+        """Simpan (atau hapus) key CoinGecko Demo. Bukan rahasia wallet, tapi jangan dibagikan."""
+        self.set_pref("coingecko_api_key", validate_api_key(key, "coingecko.com/en/api") if key and key.strip() else "")
 
     # ------------------------------------------------------------------
     # Sensitif: lihat rahasia & hapus (selalu butuh password)

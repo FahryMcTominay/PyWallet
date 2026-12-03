@@ -15,7 +15,11 @@ python main.py
 
 Tes: `python -m pytest -q`. Data aplikasi: `%APPDATA%\PyWallet\` (database `pywallet.db` + folder `avatars`).
 
-## Fitur saat ini (v0.10.1)
+## Fitur saat ini (v0.12.0)
+
+> **Opsi Pengembang (v0.12.0):** menu di tab Profil untuk menambah API key opsional: **Blockscout PRO** (riwayat) dan
+> **CoinGecko Demo** (harga token kustom; dikirim sebagai parameter `x_cg_demo_api_key`). Kode: `ui/dev_options.py`
+> (`ApiKeySection` bisa dipakai ulang untuk layanan lain).
 
 > **Layar, bukan jendela baru (v0.9.0):** Kirim, Terima, Riwayat, Tambah Token, Detail Token, dan API key kini terbuka
 > sebagai layar penuh di dalam jendela utama (geser masuk dari kanan, tombol **←** atau **Esc** untuk kembali, menu
@@ -42,7 +46,7 @@ Tes: `python -m pytest -q`. Data aplikasi: `%APPDATA%\PyWallet\` (database `pywa
 | **Hiasan latar** | Pita besar, sketsa kucing, dan bintang kecil beropacity rendah di latar; Telinga kucing kecil gaya coretan pensil hanya di tombol Kirim/Terima/Trade (dan ikon aplikasi). Bisa dimatikan dari Profil (pilihan diingat) |
 | **Nilai di testnet** | Saldo Sepolia tetap dinilai USD/IDR/ETH memakai harga mainnet sebagai **perkiraan** (testnet sebenarnya tidak bernilai uang), jadi token seperti USDC ikut dihitung di total. Ada catatan "Perkiraan dari harga mainnet" |
 
-Belum ada: Swap di mainnet, buku alamat, nama ENS, jaringan buatan sendiri.
+Belum ada: Swap di BNB Chain/PancakeSwap dan rute multi-lompatan, buku alamat, nama ENS, jaringan buatan sendiri.
 
 ### Tambah token lewat contract address
 
@@ -95,15 +99,17 @@ Uji dulu di **Testnet (Sepolia)** dengan ETH uji dari faucet. Saldo dimuat ulang
 
 ### Swap (Trade)
 
-Tombol **Trade** di lobi, atau menu **Swap** di navigasi bawah, membuka layar Swap yang memanggil kontrak **Uniswap V3** langsung lewat RPC (tanpa API pihak ketiga).
-Tahap pertama aktif di **Testnet (Sepolia)**; mainnet menyusul setelah alurnya teruji. DEX lain (mis. PancakeSwap)
-bisa ditambah lewat `DexProvider` di `pywallet/swap.py`.
+Tombol **Trade** di lobi, atau menu **Swap** di navigasi bawah, membuka **tab Swap** (satu deret dengan Wallet dan Profil, ikut animasi geser) yang memanggil kontrak **Uniswap V3** langsung lewat RPC (tanpa API pihak ketiga).
+Aktif di **Ethereum, Base** (mainnet, uang sungguhan) dan **Sepolia** (uji coba). DEX lain (mis. PancakeSwap di
+BNB Chain) bisa ditambah lewat `DexProvider` di `pywallet/swap.py`.
 
 - Pilih token jual + jumlah, token tujuan (bawaan + kustom), dan slippage (0,5/1/3% atau isi sendiri).
 - Kutipan diambil dari beberapa fee tier pool dan dipilih yang terbaik; tampil perkiraan diterima, **minimal diterima**, harga, dan biaya gas.
 - Jika token jual butuh izin (approve), aplikasi mengirim izin **sebesar jumlah swap saja**, menunggu konfirmasi, lalu mengirim swap, dengan satu kali password.
 - Batas waktu transaksi 20 menit; harga lebih tua dari 45 detik diambil ulang sebelum menandatangani; hasilnya masuk Riwayat.
-- Hanya kolam langsung. Likuiditas Sepolia tipis, jadi pasangan tertentu bisa saja belum punya kolam (aplikasi memberi tahu).
+- **Perbandingan harga pasar (mainnet):** kutipan dibandingkan dengan harga pasar. Selisih >1% diberi catatan; selisih >3% memunculkan peringatan merah dan tombol Tukar baru aktif setelah kamu mencentang konfirmasi. Biaya gas ditampilkan dengan perkiraan dolarnya.
+- Token yang menolak izin baru bila izin lama belum nol (USDT di Ethereum) di-reset ke 0 dulu secara otomatis.
+- Hanya kolam langsung (belum rute lewat token perantara). Pasangan tanpa kolam langsung, atau Sepolia yang likuiditasnya tipis, akan diberi tahu "tidak ada kolam".
 
 ### Riwayat transaksi
 
@@ -122,7 +128,7 @@ per jaringan yang dimuat. Karena API publik tanpa key punya batas laju, perminta
 dua kali dengan jeda, hasil disimpan 45 detik (tombol **Muat ulang** melewatinya), dan bila gagal setelah pernah
 berhasil, data lama tetap ditampilkan. Pesan galat menyertakan alasannya.
 
-**API key (opsional, disarankan jika sering kena 429):** tab Profil -> *API key riwayat*. Daftar gratis di
+**API key (opsional, disarankan jika sering kena 429):** tab Profil -> *Opsi Pengembang* -> Blockscout PRO. Daftar gratis di
 `dev.blockscout.com` (tanpa kartu kredit); satu key **Blockscout PRO** berlaku untuk Ethereum, Base, dan Sepolia dan
 batas lajunya jauh lebih longgar. Key divalidasi (huruf/angka/`_`/`-`), hanya dikirim ke `api.blockscout.com`,
 disimpan di database lokal tanpa enkripsi (bukan kunci wallet; tidak bisa menggerakkan dana), dan otomatis
@@ -183,5 +189,5 @@ tests/                     core, UI (offscreen), lapisan data (jaringan palsu), 
 
 3. ~~Daftar token mainnet yang diperluas dan tambah token via contract address~~ (selesai)
 4. ~~Kirim ETH/token (uji di Sepolia)~~ (selesai)
-5. ~~Swap lewat kontrak DEX~~ (selesai untuk Sepolia via Uniswap V3; mainnet, PancakeSwap/BNB Chain menyusul)
+5. ~~Swap lewat kontrak DEX~~ (selesai: Uniswap V3 di Sepolia, Ethereum, Base; PancakeSwap/BNB Chain dan rute multi-lompatan menyusul)
 6. Packaging `.exe` dengan PyInstaller

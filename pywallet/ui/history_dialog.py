@@ -22,11 +22,11 @@ from ..networks import MODE_LABELS, MODES, NETWORKS
 from ..portfolio import PortfolioService
 from ..tokens import tokens_for_mode
 from ..tx import explorer_tx_url
-from ..vault import Vault, VaultError, WalletRecord
+from ..vault import Vault, WalletRecord
 from . import theme
 from .dialogs import ScreenBase, button
 from .token_dialogs import open_url
-from .widgets import PasswordField, label
+from .widgets import label
 
 _TITLES = {DIR_OUT: "Terkirim", DIR_IN: "Diterima", DIR_SELF: "Ke diri sendiri", DIR_CALL: "Panggilan kontrak"}
 _ARROWS = {DIR_OUT: "↑", DIR_IN: "↓", DIR_SELF: "⇄", DIR_CALL: "⚙"}
@@ -208,7 +208,7 @@ class HistoryDialog(ScreenBase):
         if result.errors:
             hint = ""
             if any("429" in e or "too many" in e.lower() for e in result.errors) and not self.vault.get_history_api_key():
-                hint = " Batas permintaan API publik tercapai: pasang API key gratis di tab Profil agar lebih longgar."
+                hint = " Batas permintaan API publik tercapai: pasang API key gratis di Profil > Opsi Pengembang agar lebih longgar."
             self.status.setText("; ".join(result.errors) + ". Data yang tampil mungkin belum lengkap." + hint)
             self.status.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         else:
@@ -225,58 +225,3 @@ class HistoryDialog(ScreenBase):
 
     def _open(self, item: HistoryItem) -> None:
         open_url(explorer_tx_url(item.network, item.tx_hash))
-
-
-class ApiKeyDialog(ScreenBase):
-    """Atur API key Blockscout PRO untuk riwayat transaksi (opsional; menghindari batas permintaan API publik)."""
-
-    def __init__(self, vault: Vault, parent: QWidget | None = None):
-        super().__init__("API key riwayat", parent)
-        self.vault = vault
-        self.changed = False
-        self.root.addWidget(
-            label(
-                "Tanpa key, riwayat memakai API publik yang batas permintaannya ketat (galat 429). Dengan key gratis "
-                "dari Blockscout PRO (dev.blockscout.com, tanpa kartu kredit), satu key berlaku untuk Ethereum dan "
-                "Sepolia. Base tidak masuk paket gratis, jadi riwayat Base tetap lewat API publik.",
-                "muted",
-                wrap=True,
-            )
-        )
-        self.root.addWidget(
-            label(
-                "Key hanya dikirim ke api.blockscout.com dan disimpan di database lokal di komputermu, tanpa "
-                "enkripsi. Ini bukan kunci wallet dan tidak bisa menggerakkan dana, tetapi jangan dibagikan.",
-                "small",
-                wrap=True,
-            )
-        )
-        self.field = PasswordField("proapi_…")
-        self.field.returnPressed.connect(self._save)
-        self.root.addWidget(self.field)
-        self.state = label("Key terpasang." if vault.get_history_api_key() else "Belum ada key.", "small")
-        self.root.addWidget(self.state)
-        self.err = self.error_label()
-        self.root.addWidget(self.err)
-        cancel = button("Batal")
-        self.remove_btn = button("Hapus key", "danger")
-        self.remove_btn.setVisible(bool(vault.get_history_api_key()))
-        save = button("Simpan", "primary")
-        cancel.clicked.connect(self.reject)
-        self.remove_btn.clicked.connect(self._remove)
-        save.clicked.connect(self._save)
-        self.root.addLayout(self.button_row(cancel, self.remove_btn, save))
-
-    def _save(self) -> None:
-        try:
-            self.vault.set_history_api_key(self.field.text())
-        except VaultError as exc:
-            self.show_error(self.err, str(exc))
-            return
-        self.changed = True
-        self.accept()
-
-    def _remove(self) -> None:
-        self.vault.set_history_api_key(None)
-        self.changed = True
-        self.accept()

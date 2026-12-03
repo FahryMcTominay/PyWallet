@@ -97,6 +97,44 @@ def eth_logo() -> QPixmap:
     return _eth_pixmap
 
 
+# Logo token bawaan (assets/tokens/<SIMBOL>.png). Token kustom hanya memakai logo bila contract address-nya
+# memang alamat resmi; kalau tidak, token palsu bernama "USDT" bisa menyamar dengan logo aslinya.
+LOGO_SYMBOLS = frozenset({"USDC", "USDT", "WETH", "LINK", "WBTC", "BNB"})
+LOGO_WHITE_BACKDROP = frozenset({"WETH", "LINK", "WBTC"})          # logo transparan: butuh latar putih agar terlihat
+CUSTOM_LOGO_ADDRESSES = {                                           # (jaringan, alamat huruf kecil) -> simbol
+    ("ethereum", "0xb8c77482e45f1f44de1745f52c74426c631bdd52"): "BNB",
+    ("ethereum", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"): "WETH",   # WETH resmi (Ethereum)
+    ("base", "0x4200000000000000000000000000000000000006"): "WETH",       # WETH resmi (Base)
+}
+_logo_cache: dict[str, QPixmap | None] = {}
+
+
+def token_logo_symbol(token: Token) -> str | None:
+    if token.is_native:
+        return None
+    if token.custom:
+        return CUSTOM_LOGO_ADDRESSES.get((token.network, (token.address or "").lower()))
+    return token.symbol if token.symbol in LOGO_SYMBOLS else None
+
+
+_net_logo_cache: dict[str, QPixmap | None] = {}
+
+
+def network_logo(network: str) -> QPixmap | None:
+    """Logo lencana jaringan (assets/<jaringan>.png); None bila tidak ada, lalu dipakai huruf."""
+    if network not in _net_logo_cache:
+        pm = QPixmap(str(assets_dir() / f"{network}.png"))
+        _net_logo_cache[network] = None if pm.isNull() else pm
+    return _net_logo_cache[network]
+
+
+def token_logo(symbol: str) -> QPixmap | None:
+    if symbol not in _logo_cache:
+        pm = QPixmap(str(assets_dir() / "tokens" / f"{symbol}.png"))
+        _logo_cache[symbol] = None if pm.isNull() else pm
+    return _logo_cache[symbol]
+
+
 def _draw_pixmap_smooth(p: QPainter, pm: QPixmap, target: QRectF) -> None:
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.drawPixmap(target, pm, QRectF(pm.rect()))
@@ -317,9 +355,22 @@ class TokenIcon(QWidget):
         disc = QRectF(0, 0, s, s)
         t = self.token
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(t.color))
-        p.drawEllipse(disc)
-        if t.is_native:
+        logo_sym = token_logo_symbol(t)
+        logo = token_logo(logo_sym) if logo_sym else None
+        if logo is not None:
+            if logo_sym in LOGO_WHITE_BACKDROP:
+                p.setBrush(QColor("#FFFFFF"))
+                p.drawEllipse(disc)
+                pad = s * 0.14
+                _draw_pixmap_smooth(p, logo, QRectF(pad, pad, s - 2 * pad, s - 2 * pad))
+            else:
+                _draw_pixmap_smooth(p, logo, disc)
+        else:
+            p.setBrush(QColor(t.color))
+            p.drawEllipse(disc)
+        if logo is not None:
+            pass
+        elif t.is_native:
             pad = s * 0.22
             _draw_pixmap_smooth(p, eth_logo(), QRectF(pad, pad, s - 2 * pad, s - 2 * pad))
         else:
@@ -336,6 +387,10 @@ class TokenIcon(QWidget):
             p.setPen(QPen(QColor(theme.SURFACE), 2))
             p.setBrush(QColor(net.badge_color))
             p.drawEllipse(r)
+            badge_logo = network_logo(t.network)
+            if badge_logo is not None:                 # logo jaringan (mis. Base) menggantikan huruf
+                _draw_pixmap_smooth(p, badge_logo, r)
+                return
             p.setPen(QColor("#FFFFFF"))
             font = QFont(self.font())
             font.setBold(True)

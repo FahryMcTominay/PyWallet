@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -50,14 +51,21 @@ class SwapScreen(ScreenBase):
         wallet: WalletRecord,
         rows: list[AssetRow],
         parent: QWidget | None = None,
+        embedded: bool = False,
     ):
-        super().__init__("Swap", parent)
+        super().__init__("Swap", parent, embedded=embedded)
         self.vault, self.service, self.wallet = vault, service, wallet
         self.run_in_thread = True                    # tes mematikannya
         self.sent_hash: str | None = None            # terisi setelah transaksi swap terkirim
         nets = swap.swap_networks(tuple(dict.fromkeys(r.token.network for r in rows)))
         self._rows = [r for r in rows if r.token.network in nets]
-        self._sell_rows = [r for r in self._rows if r.has_balance]
+        # Semua aset bisa dipilih (yang bersaldo di atas) supaya layar tetap bisa dilihat meski dompet masih kosong.
+        self._sell_rows = sorted(self._rows, key=lambda r: not r.has_balance)
+        self._has_funds = any(r.has_balance for r in self._rows)
+        self._prices = {r.token.key: r.price_usd for r in rows}
+        self._approvals: list[int] = []         # antrean jumlah approve yang masih harus dikirim
+        self._approval_total = 0
+        self._need_confirm = False
         self._rid = 0
         self._plan: swap.SwapPlan | None = None
         self._busy = False
@@ -72,9 +80,9 @@ class SwapScreen(ScreenBase):
 
         self.pages = QStackedWidget()
         self.root.addWidget(self.pages)
-        self.pages.addWidget(self._build_form())
-        self.pages.addWidget(self._build_review())
-        self.pages.addWidget(self._build_status())
+        self.pages.addWidget(self._build_form()) #menampilkan halaman form
+        self.pages.addWidget(self._build_review()) #menampilkan halaman tinjau
+        self.pages.addWidget(self._build_status()) #menampilkan halaman status
         self._show_page(0)
 
     # ------------------------------------------------------------------
@@ -86,6 +94,15 @@ class SwapScreen(ScreenBase):
             page.setSizePolicy(policy)
         self.pages.setCurrentIndex(index)
         self.pages.updateGeometry()
+
+    def in_progress(self) -> bool:
+        """True bila pengguna sudah melewati form (tinjau/status) atau transaksi sedang berjalan."""
+        return self._busy or self.pages.currentIndex() != 0
+
+    def is_pristine(self) -> bool:
+        """Form belum disentuh: aman diganti dengan data saldo terbaru."""
+        amount = getattr(self, "amount_edit", None)
+        return not self.in_progress() and (amount is None or not amount.text().strip())
 
     def go_back(self) -> None:
         if self.pages.currentIndex() == 1 and not self._busy:
@@ -132,22 +149,24 @@ class SwapScreen(ScreenBase):
         self.max_btn = button("Maks")
         self.slip_edit = QLineEdit(str(swap.DEFAULT_SLIPPAGE_BPS / 100).rstrip("0").rstrip("."))
         self.form_err = self.error_label()
-        self.next_btn = button("Lihat harga", "primary")
+        self.next_btn = button("Lihat harga", "primary") #button lihat harga
         cancel = button("Batal")
 
         if not self._sell_rows:
-            lay.addWidget(
-                label(
-                    "Swap saat ini tersedia di jaringan Sepolia (uji coba) lewat Uniswap V3, dan kamu belum punya "
-                    "aset bersaldo di sana. Isi saldo dulu lewat tombol Terima (faucet Sepolia).",
-                    "warnbox",
-                    wrap=True,
-                )
-            )
+            lay.addWidget(label("Tidak ada token yang bisa ditukar di jaringan ini.", "warnbox", wrap=True))
             cancel.setText("Tutup")
             cancel.clicked.connect(self.reject)
             lay.addLayout(self.button_row(cancel))
             return host
+        if not self._has_funds:
+            lay.addWidget(
+                label(
+                    "Kamu belum punya saldo di jaringan yang sedang dipilih, jadi belum bisa menukar. Silakan lihat-lihat "
+                    "dulu; isi saldo lewat tombol Terima (di Sepolia, lewat faucet).",
+                    "infobox",
+                    wrap=True,
+                )
+            )
 
         names = ", ".join(sorted({f"{p.name} · {NETWORKS[n].name}" for n in
                                   {r.token.network for r in self._rows} for p in swap.providers_for(n)}))
@@ -156,7 +175,7 @@ class SwapScreen(ScreenBase):
         lay.addWidget(label("Tukar", "small"))
         for r in self._sell_rows:
             net = NETWORKS[r.token.network]
-            self.sell_combo.addItem(f"{r.token.symbol} · {net.name}   —   saldo {format_amount(r.amount)}")
+            self.sell_combo.addItem(f"{r.token.symbol} · {net.name}   —   saldo {format_amount(self._amt(r))}") #saldo yang tersedia
         lay.addWidget(self.sell_combo)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -194,14 +213,18 @@ class SwapScreen(ScreenBase):
         lay.addWidget(self.form_err)
         lay.addLayout(self.button_row(cancel, self.next_btn))
 
-        self.sell_combo.currentIndexChanged.connect(self._sell_changed)
-        self.amount_edit.textEdited.connect(lambda *_: setattr(self, "_max", False))
-        self.amount_edit.returnPressed.connect(self.next_btn.click)
-        self.max_btn.clicked.connect(self._fill_max)
-        cancel.clicked.connect(self.reject)
-        self.next_btn.clicked.connect(self._on_next)
+        self.sell_combo.currentIndexChanged.connect(self._sell_changed) 
+        self.amount_edit.textEdited.connect(lambda *_: setattr(self, "_max", False)) #ketika mengetik di amount_edit
+        self.amount_edit.returnPressed.connect(self.next_btn.click) 
+        self.max_btn.clicked.connect(self._fill_max) #button max diklik
+        cancel.clicked.connect(self.reject) #button cancel diklik
+        self.next_btn.clicked.connect(self._on_next) #button lihat harga diklik
         self._sell_changed()
         return host
+
+    @staticmethod
+    def _amt(row: AssetRow) -> Decimal:
+        return row.amount if row.amount is not None else Decimal(0)
 
     def _current_sell(self) -> AssetRow:
         return self._sell_rows[self.sell_combo.currentIndex()]
@@ -217,7 +240,7 @@ class SwapScreen(ScreenBase):
         self._max = False
         self.show_error(self.form_err, "")
         extra = " Sisakan sebagian untuk biaya gas." if sell.token.is_native else ""
-        self.balance_lbl.setText(f"Saldo: {plain(sell.amount)} {sell.token.symbol} di {net.name}.{extra}")
+        self.balance_lbl.setText(f"Saldo: {plain(self._amt(sell))} {sell.token.symbol} di {net.name}.{extra}")
         prov = swap.providers_for(sell.token.network)[0]
         weth = prov.weth.lower()
         keep = self._current_buy()
@@ -245,7 +268,7 @@ class SwapScreen(ScreenBase):
 
     def _fill_max(self) -> None:
         sell = self._current_sell()
-        self.amount_edit.setText(plain(sell.amount))
+        self.amount_edit.setText(plain(self._amt(sell)))
         self._max = True
 
     def _on_next(self) -> None:
@@ -257,7 +280,7 @@ class SwapScreen(ScreenBase):
                 raise swap.SwapError("Pilih token tujuan.")
             amount = tx.parse_amount(self.amount_edit.text(), sell.token.decimals)
             bps = swap.parse_slippage(self.slip_edit.text())
-            balance = int(sell.amount.scaleb(sell.token.decimals))
+            balance = int(self._amt(sell).scaleb(sell.token.decimals))
             if amount > balance:
                 raise swap.SwapError(f"Saldo {sell.token.symbol} tidak cukup.")
         except (swap.SwapError, tx.TransferError) as exc:
@@ -331,8 +354,8 @@ class SwapScreen(ScreenBase):
         card.setSpacing(2)
         self.summary_values: dict[str, QLabel] = {}
         keys = (("network", "Jaringan · DEX"), ("from", "Dari"), ("sell", "Kamu tukar"), ("buy", "Kamu terima (perkiraan)"),
-                ("min", "Minimal diterima"), ("rate", "Harga"), ("route", "Kolam"), ("gas", "Biaya gas (perkiraan)"),
-                ("approve", "Izin token"))
+                ("min", "Minimal diterima"), ("rate", "Harga"), ("market", "Dibanding harga pasar"),
+                ("route", "Kolam"), ("gas", "Biaya gas (perkiraan)"), ("approve", "Izin token"))
         for i, (key, title) in enumerate(keys):
             if i:
                 card.addSpacing(8)
@@ -348,6 +371,10 @@ class SwapScreen(ScreenBase):
         self.warn_box = label("", "warnbox", wrap=True)
         self.warn_box.hide()
         lay.addWidget(self.warn_box)
+        self.confirm_box = QCheckBox("Saya paham selisih harganya dan tetap ingin menukar")
+        self.confirm_box.hide()
+        self.confirm_box.toggled.connect(lambda _=False: self._update_swap_enabled())
+        lay.addWidget(self.confirm_box)
         self.review_note = label("", "small", wrap=True)
         self.review_note.hide()
         lay.addWidget(self.review_note)
@@ -359,18 +386,18 @@ class SwapScreen(ScreenBase):
         lay.addWidget(self.review_err)
 
         back = button("Kembali")
-        self.swap_btn = button("Tukar sekarang", "primary")
+        self.swap_btn = button("Tukar sekarang", "primary") #tombol tukar sekarang
         lay.addLayout(self.button_row(back, self.swap_btn))
-        back.clicked.connect(self.go_back)
-        self.swap_btn.clicked.connect(self._on_swap)
-        self.pw_field.returnPressed.connect(self._on_swap)
+        back.clicked.connect(self.go_back) #tombol kembali diklik
+        self.swap_btn.clicked.connect(self._on_swap) #tombol tukar sekarang diklik
+        self.pw_field.returnPressed.connect(self._on_swap) #tombol enter diklik
         return host
 
     def summary_text(self) -> str:
         """Seluruh isi ringkasan sebagai satu teks (dipakai tes)."""
         return "\n".join(
             f"{self.summary_values[k + '_head'].text()}: {self.summary_values[k].text()}"
-            for k in ("network", "from", "sell", "buy", "min", "rate", "route", "gas", "approve")
+            for k in ("network", "from", "sell", "buy", "min", "rate", "market", "route", "gas", "approve")
             if not self.summary_values[k].isHidden()
         )
 
@@ -391,7 +418,30 @@ class SwapScreen(ScreenBase):
         sv["min"].setText(f"{plain(least)} {buy.symbol}   (slippage {plan.slippage_bps / 100:g}%)")
         sv["rate"].setText(f"1 {sell.symbol} ≈ {format_amount(plan.rate)} {buy.symbol}")
         sv["route"].setText(f"{sell.symbol} → {buy.symbol}, fee {plan.quote.fee / 10_000:g}%")
-        sv["gas"].setText(f"{plain(fee_native.quantize(Decimal('0.00000001')))} {net.native_symbol}")
+        gas_text = f"{plain(fee_native.quantize(Decimal('0.00000001')))} {net.native_symbol}"
+        native_price = next((p for k, p in self._prices.items() if k == f"{net.key}:{net.native_symbol}"), None)
+        if native_price and not net.is_testnet:
+            gas_text += f"  (≈ ${float(fee_native) * native_price:,.2f})"
+        sv["gas"].setText(gas_text)
+        dev = None
+        if not net.is_testnet:             # harga referensi testnet tidak bermakna untuk dibandingkan
+            dev = swap.market_deviation_pct(
+                tx.to_units(plan.amount_in, sell.decimals), self._prices.get(sell.key),
+                got, self._prices.get(buy.key),
+            )
+        self._need_confirm = dev is not None and dev > swap.DEVIATION_WARN_PCT
+        for w in (sv["market"], sv["market_head"]):
+            w.setVisible(not net.is_testnet)
+        if net.is_testnet:
+            pass
+        elif dev is None:
+            sv["market"].setText("Tidak bisa dibandingkan (harga pasar salah satu token belum tersedia)")
+        elif dev <= 0:
+            sv["market"].setText(f"Setara atau lebih baik ({-dev:.2f}%)")
+        else:
+            sv["market"].setText(f"{dev:.2f}% lebih sedikit dari harga pasar")
+        self.confirm_box.setChecked(False)
+        self.confirm_box.setVisible(self._need_confirm)
         needs = plan.needs_approval
         sv["approve"].setText(
             f"Perlu: 1 transaksi tambahan, hanya untuk {plain(tx.to_units(plan.amount_in, sell.decimals))} "
@@ -404,6 +454,15 @@ class SwapScreen(ScreenBase):
             warns.append("Ini jaringan utama: aset yang ditukar adalah aset sungguhan dan transaksinya tidak bisa dibatalkan.")
         else:
             warns.append("Likuiditas di jaringan uji sangat tipis dan harganya tidak mencerminkan pasar sungguhan.")
+        if self._need_confirm:
+            warns.append(
+                f"PERINGATAN: kamu menerima {dev:.1f}% lebih sedikit daripada harga pasar. Kolamnya mungkin tipis atau "
+                "tokennya tidak wajar. Jangan lanjut kecuali kamu yakin; centang konfirmasi di bawah untuk melanjutkan."
+            )
+        elif dev is not None and dev > swap.DEVIATION_NOTE_PCT:
+            warns.append(f"Kamu menerima {dev:.1f}% lebih sedikit daripada harga pasar (termasuk fee kolam).")
+        elif dev is None and not net.is_testnet:
+            warns.append("Harga pasar token ini tidak tersedia, jadi kutipan tidak bisa dibandingkan. Pastikan jumlahnya wajar.")
         if plan.slippage_bps > swap.WARN_SLIPPAGE_BPS:
             warns.append("Slippage di atas 5% membuka peluang kamu menerima jauh lebih sedikit dari kutipan.")
         if buy.custom:
@@ -412,14 +471,21 @@ class SwapScreen(ScreenBase):
         self.warn_box.setText("\n\n".join(warns))
         self.warn_box.setVisible(bool(warns))
         self.review_note.hide()
+        self._funds_ok = True
         try:
             plan.check_funds()
             self.review_err.hide()
-            self.swap_btn.setEnabled(not self._busy)
         except swap.SwapError as exc:
             self.review_err.setText(str(exc))
             self.review_err.show()
-            self.swap_btn.setEnabled(False)
+            self._funds_ok = False
+        self._update_swap_enabled()
+
+    _funds_ok = False
+
+    def _update_swap_enabled(self) -> None:
+        ok = self._funds_ok and not self._busy and (not self._need_confirm or self.confirm_box.isChecked())
+        self.swap_btn.setEnabled(ok)
 
     # ------------------------------------------------------------------
     # Eksekusi: [izin] -> swap
@@ -461,15 +527,31 @@ class SwapScreen(ScreenBase):
         self._set_status_buttons(has_hash=False)
         self._show_page(2)
         self._rid += 1
+        self._approvals, self._approval_total = [], 0
         if plan.needs_approval:
-            self._set_status(
-                "Langkah 1 dari 2: memberi izin token…",
-                f"Mengizinkan router {plan.provider.name} memakai {plain(tx.to_units(plan.amount_in, plan.sell.decimals))} "
-                f"{plan.sell.symbol}, lalu menunggu konfirmasi blok. Jangan tutup layar ini sampai swap terkirim.",
-            )
-            self._prepare_call_step("approve_plan", plan.sell.address, plan.approve_calldata(), 0)
+            # Token seperti USDT menolak izin baru bila izin lama belum nol: reset ke 0 dulu.
+            self._approvals = [0, plan.amount_in] if swap.needs_allowance_reset(plan.sell, plan.allowance) else [plan.amount_in]
+            self._approval_total = len(self._approvals)
+            self._next_approval()
         else:
             self._start_swap_step()
+
+    def _next_approval(self) -> None:
+        plan = self._plan
+        amount = self._approvals.pop(0)
+        step = self._approval_total - len(self._approvals)
+        what = (
+            f"memakai {plain(tx.to_units(amount, plan.sell.decimals))} {plan.sell.symbol}"
+            if amount else f"memakai {plan.sell.symbol} (reset izin lama ke nol, syarat token ini)"
+        )
+        self._set_status(
+            f"Langkah {step} dari {self._approval_total + 1}: memberi izin token…",
+            f"Mengizinkan router {plan.provider.name} {what}, lalu menunggu konfirmasi blok. "
+            "Jangan tutup layar ini sampai swap terkirim.",
+        )
+        self._prepare_call_step(
+            "approve_plan", plan.sell.address, swap.encode_approve(plan.provider.router, amount), 0
+        )
 
     def _set_status(self, title: str, detail: str) -> None:
         self.status_title.setText(title)
@@ -478,7 +560,7 @@ class SwapScreen(ScreenBase):
     def _start_swap_step(self) -> None:
         plan = self._plan
         self._set_status(
-            "Mengirim swap…" if not plan.needs_approval else "Langkah 2 dari 2: mengirim swap…",
+            "Mengirim swap…" if not self._approval_total else f"Langkah {self._approval_total + 1} dari {self._approval_total + 1}: mengirim swap…",
             "Menyiapkan dan menandatangani transaksi swap.",
         )
         self._prepare_call_step("swap_plan", plan.provider.router, plan.swap_calldata(), plan.swap_value())
@@ -580,7 +662,10 @@ class SwapScreen(ScreenBase):
             if not receipt.success:
                 self._abort("Transaksi izin token gagal di blockchain.")
                 return
-            self._start_swap_step()
+            if self._approvals:
+                self._next_approval()
+            else:
+                self._start_swap_step()
             return
         if name == "broadcasted":
             self._busy = False
@@ -666,3 +751,69 @@ class SwapScreen(ScreenBase):
                 "Transaksi masuk blok tetapi dibatalkan kontrak (biasanya karena harga bergeser melebihi slippage). "
                 "Biaya gas tetap terpotong; token yang kamu tukar tidak berkurang. Coba lagi dengan slippage lebih besar.",
             )
+
+
+class SwapTab(QWidget):
+    """Tab Swap di menu bawah: satu tempat yang isinya berganti antara form Swap dan pesan singkat.
+
+    Berbeda dari layar Kirim/Riwayat, tab ini tidak menutupi halaman: ia ikut digeser bersama Wallet dan Profil.
+    `finished(terkirim)` dipancarkan saat form selesai/dibatalkan, supaya jendela utama bisa kembali ke tab Wallet.
+    """
+
+    finished = Signal(bool)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("swapTab")
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(0)
+        self.screen: ScreenBase | None = None
+        self.key: tuple | None = None          # (alamat, mode) form yang sedang tampil; None = sedang pesan
+        self.show_message("Memuat saldo…")
+
+    def _set_screen(self, screen: ScreenBase) -> None:
+        old, self.screen = self.screen, None   # lepaskan dulu: sinyal dari layar lama tidak boleh dianggap "selesai"
+        if old is not None:
+            old.blockSignals(True)             # done() memancarkan finished; di sini hanya pembersihan diam-diam
+            self._lay.removeWidget(old)
+            old.done(0)                        # hapus password dari memori
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+        self.screen = screen
+        self._lay.addWidget(screen, 1)
+
+    def show_message(self, text: str) -> None:
+        screen = ScreenBase("Swap", self, embedded=True)
+        screen.root.addWidget(label(text, "infobox", wrap=True))
+        self.key = None
+        self._set_screen(screen)
+
+    def open_form(
+        self, vault: Vault, service: PortfolioService, wallet: WalletRecord, rows: list[AssetRow],
+        mode: str, run_in_thread: bool,
+    ) -> None:
+        screen = SwapScreen(vault, service, wallet, rows, self, embedded=True)
+        screen.run_in_thread = run_in_thread
+        screen.finished.connect(lambda _code, s=screen: self._on_finished(s))
+        self.key = (wallet.address, mode)
+        self._set_screen(screen)
+
+    def _on_finished(self, screen: SwapScreen) -> None:
+        if screen is not self.screen:
+            return
+        self.finished.emit(screen.sent_hash is not None)
+
+    @property
+    def sent_hash(self) -> str | None:
+        return self.screen.sent_hash if isinstance(self.screen, SwapScreen) else None
+
+    def can_replace(self) -> bool:
+        """Boleh diganti dengan data baru? (tidak sedang di tengah tinjau / transaksi)"""
+        s = self.screen
+        return not isinstance(s, SwapScreen) or s.is_pristine()
+
+    def reset(self) -> None:
+        """Dipanggil saat aplikasi dikunci / wallet berubah: buang form beserta isinya."""
+        self.show_message("Memuat saldo…")

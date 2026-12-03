@@ -108,8 +108,11 @@ class ScreenBase(_Helpers, QWidget):
 
     finished = Signal(int)
 
-    def __init__(self, title: str, parent: QWidget | None = None, width: int = 0, scroll: bool = True):
+    def __init__(
+        self, title: str, parent: QWidget | None = None, width: int = 0, scroll: bool = True, embedded: bool = False
+    ):
         super().__init__(parent)
+        self.embedded = embedded           # True: menjadi isi sebuah tab (tanpa tombol ←)
         self.setObjectName("screen")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"QWidget#screen {{ background: {theme.BG}; }}")
@@ -138,6 +141,9 @@ class ScreenBase(_Helpers, QWidget):
         )
         self.back_btn.clicked.connect(self.go_back)
         hl.addWidget(self.back_btn)
+        if embedded:
+            self.back_btn.hide()
+            hl.setContentsMargins(18, 8, 18, 8)
         self.title_lbl = label(title)
         self.title_lbl.setStyleSheet(
             f"color: {theme.TEXT_STRONG}; font-size: 17px; font-weight: 700; background: transparent;"

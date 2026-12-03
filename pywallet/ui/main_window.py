@@ -29,9 +29,9 @@ from .dialogs import (
     SecretDialog,
 )
 from .pages import EmptyPage, HomePage, SetupPage, UnlockPage
-from .history_dialog import ApiKeyDialog, HistoryDialog
+from .dev_options import DevOptionsScreen
+from .history_dialog import HistoryDialog
 from .send_dialog import SendDialog
-from .swap_screen import SwapScreen
 from .token_dialogs import AddTokenDialog, TokenDetailDialog
 
 PAGE_SETUP, PAGE_UNLOCK, PAGE_EMPTY, PAGE_HOME = range(4)
@@ -156,8 +156,10 @@ class MainWindow(QMainWindow):
         wt.receiveRequested.connect(self.receive)
         wt.sendRequested.connect(self.send)
         wt.historyRequested.connect(self.show_history)
-        wt.swapRequested.connect(self.swap_tokens)
-        self.home.swapRequested.connect(self.swap_tokens)
+        wt.swapRequested.connect(lambda: self.home.show_tab(HomePage.NAV_SWAP))
+        self.home.swapTabShown.connect(self.sync_swap_tab)
+        self.home.swap_tab.finished.connect(self._swap_finished)
+        wt.snapshotLoaded.connect(self._snapshot_for_swap)
         wt.comingSoon.connect(self._coming_soon)
         wt.addTokenRequested.connect(self.add_token)
         wt.tokenRequested.connect(self.show_token)
@@ -170,7 +172,7 @@ class MainWindow(QMainWindow):
         pt.avatarRequested.connect(self.change_avatar)
         pt.removeAvatarRequested.connect(self.remove_avatar)
         pt.decorToggled.connect(self.toggle_decor)
-        pt.apiKeyRequested.connect(self.set_api_key)
+        pt.devOptionsRequested.connect(self.open_dev_options)
         pt.set_decor_state(decor.ENABLED)
 
         self._heartbeat = QTimer(self)
@@ -361,7 +363,11 @@ class MainWindow(QMainWindow):
         dlg.run_in_thread = wt.run_in_thread
         self.open_screen(dlg, lambda code: wt.reload_tokens() if dlg.sent_hash is not None else None)
 
-    def swap_tokens(self) -> None:
+    def sync_swap_tab(self) -> None:
+        """Isi tab Swap dari saldo terbaru. Form yang sedang dipakai (tinjau / transaksi berjalan) tidak diganti."""
+        st = self.home.swap_tab
+        if not st.can_replace():
+            return
         wallet = self.vault.get_active_wallet()
         wt = self.home.wallet_tab
         snap = wt.snapshot
@@ -369,22 +375,31 @@ class MainWindow(QMainWindow):
             return
         nets = swap.swap_networks(tuple(n.key for n in active_networks(wt.mode)))
         if not nets:
-            QMessageBox.information(
-                self, "Swap",
-                "Swap saat ini baru tersedia di jaringan uji Sepolia (mode Testnet). Ganti mode di lobi untuk mencobanya; "
-                "jaringan utama menyusul setelah alurnya teruji.",
-            )
-            return
-        if snap is None or snap.address != wallet.address or snap.mode != wt.mode:
-            QMessageBox.information(self, "Swap", "Saldo belum selesai dimuat. Tunggu sebentar lalu coba lagi.")
-            return
-        dlg = SwapScreen(self.vault, wt.service, wallet, snap.rows, self)
-        dlg.run_in_thread = wt.run_in_thread
-        self.open_screen(dlg, lambda code: wt.reload_tokens() if dlg.sent_hash is not None else None)
+            st.show_message("Swap belum tersedia di jaringan pada mode ini. Ganti mode di lobi (mis. Testnet) untuk mencobanya.")
+        elif snap is None or snap.address != wallet.address or snap.mode != wt.mode:
+            st.show_message("Saldo belum selesai dimuat. Tunggu sebentar; halaman ini terisi otomatis.")
+        else:
+            st.open_form(self.vault, wt.service, wallet, snap.rows, wt.mode, wt.run_in_thread)
 
-    def set_api_key(self) -> None:
-        dlg = ApiKeyDialog(self.vault, self)
-        self.open_screen(dlg, lambda code: self.home.profile_tab.refresh())
+    def _snapshot_for_swap(self) -> None:
+        st = self.home.swap_tab
+        if st.key is None and self.home.tabs.currentIndex() == HomePage.NAV_SWAP:
+            self.sync_swap_tab()                    # tab sedang menunggu saldo: isi sekarang
+
+    def _swap_finished(self, sent: bool) -> None:
+        if sent:
+            self.home.wallet_tab.reload_tokens()
+        self.home.swap_tab.reset()
+        self.home.show_tab(0)
+
+    def open_dev_options(self) -> None:
+        dlg = DevOptionsScreen(self.vault, self)
+
+        def done(_code: int) -> None:
+            self.home.profile_tab.refresh()
+            if dlg.prices_changed:
+                self.home.wallet_tab.reload_tokens()           # key CoinGecko baru: muat ulang harga token kustom
+        self.open_screen(dlg, done)
 
     def show_history(self) -> None:
         wallet = self.vault.get_active_wallet()
@@ -403,6 +418,7 @@ class MainWindow(QMainWindow):
 
     def lock_app(self) -> None:
         self.close_screen()
+        self.home.swap_tab.reset()
         self.vault.lock_now()
         self._show_unlock()
 

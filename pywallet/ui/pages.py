@@ -40,6 +40,7 @@ from ..tokens import TOKENS, active_networks, tokens_for_mode
 from ..vault import SECRET_MNEMONIC, Vault, VaultError, WalletRecord, validate_new_password
 from . import decor, fonts, icons, theme
 from .dialogs import button
+from .swap_screen import SwapTab
 from .widgets import (
     Avatar,
     Card,
@@ -326,6 +327,7 @@ class WalletTab(QWidget):
     addTokenRequested = Signal()
     tokenRequested = Signal(object)    # AssetRow yang diklik
     comingSoon = Signal(str)
+    snapshotLoaded = Signal()
     _loaded = Signal(int, object)
 
     def __init__(
@@ -580,6 +582,7 @@ class WalletTab(QWidget):
         custom = self.vault.list_custom_tokens()   # dibaca di thread utama (SQLite), lalu dipakai di thread kerja
         hidden = self.vault.list_hidden_tokens()
         price_cache = self.vault.get_price_cache()
+        self.service.prices.coingecko_key = self.vault.get_coingecko_api_key()
         self._loading = True
         self.status.setText("Memuat…")
         self.status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
@@ -622,6 +625,7 @@ class WalletTab(QWidget):
             return
         self.snapshot = result
         self._render()
+        self.snapshotLoaded.emit()
 
     # --- tampilan ---------------------------------------------------------------------------------------
     def set_unit(self, unit: str) -> None:
@@ -793,7 +797,7 @@ class WalletTab(QWidget):
 
 
 # ==========================================================================
-# Tab Swap (placeholder sampai tahap 5)
+# Tab Swap ada di swap_screen.py (SwapTab)
 # ==========================================================================
 class _BackdropMixin:
     """Latar polos + motif dekoratif beropacity rendah (lihat decor.py)."""
@@ -820,7 +824,7 @@ class ProfileTab(_BackdropMixin, QWidget):
     avatarRequested = Signal()
     removeAvatarRequested = Signal()
     decorToggled = Signal()
-    apiKeyRequested = Signal()
+    devOptionsRequested = Signal()
 
     def __init__(self, vault: Vault, avatar_store: AvatarStore | None = None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -890,9 +894,9 @@ class ProfileTab(_BackdropMixin, QWidget):
         self.secret_btn = button("Lihat seed phrase", "menuRow")
         self.delete_btn = button("Hapus wallet", "menuRowDanger")
         self.decor_btn = button("Hiasan latar: hidup", "menuRow")
-        self.api_btn = button("API key riwayat: belum diatur", "menuRow")
+        self.dev_btn = button("Opsi Pengembang", "menuRow")
         self.lock_btn = button("Kunci aplikasi sekarang", "menuRow")
-        self.api_btn.clicked.connect(self.apiKeyRequested)
+        self.dev_btn.clicked.connect(self.devOptionsRequested)
         self.photo_btn.clicked.connect(self.avatarRequested)
         self.remove_photo_btn.clicked.connect(self.removeAvatarRequested)
         self.rename_btn.clicked.connect(self.renameRequested)
@@ -900,7 +904,7 @@ class ProfileTab(_BackdropMixin, QWidget):
         self.delete_btn.clicked.connect(self.deleteRequested)
         self.lock_btn.clicked.connect(self.lockRequested)
         self.decor_btn.clicked.connect(self.decorToggled)
-        for b in (self.photo_btn, self.remove_photo_btn, self.rename_btn, self.secret_btn, self.decor_btn, self.api_btn, self.delete_btn):
+        for b in (self.photo_btn, self.remove_photo_btn, self.rename_btn, self.secret_btn, self.decor_btn, self.dev_btn, self.delete_btn):
             root.addWidget(b)
         root.addWidget(divider())
         root.addWidget(self.lock_btn)
@@ -921,7 +925,8 @@ class ProfileTab(_BackdropMixin, QWidget):
         self.decor_btn.setText("Hiasan latar: hidup" if on else "Hiasan latar: mati")
 
     def refresh(self) -> None:
-        self.api_btn.setText("API key riwayat: terpasang" if self.vault.get_history_api_key() else "API key riwayat: belum diatur")
+        n = bool(self.vault.get_history_api_key()) + bool(self.vault.get_coingecko_api_key())
+        self.dev_btn.setText(f"Opsi Pengembang ({n} API terpasang)" if n else "Opsi Pengembang")
         self._wallet = self.vault.get_active_wallet()
         if self._wallet is None:
             return
@@ -947,7 +952,7 @@ class ProfileTab(_BackdropMixin, QWidget):
 # Home: tab + navigasi bawah
 # ==========================================================================
 class HomePage(QWidget):
-    swapRequested = Signal()          # tombol Swap di menu bawah membuka layar Swap (bukan tab)
+    swapTabShown = Signal()           # tab Swap akan ditampilkan: jendela utama menyiapkan isinya
 
     def __init__(
         self,
@@ -958,10 +963,11 @@ class HomePage(QWidget):
     ):
         super().__init__(parent)
         self.wallet_tab = WalletTab(vault, avatar_store, service)
+        self.swap_tab = SwapTab()
         self.profile_tab = ProfileTab(vault, avatar_store)
 
         self.tabs = SlideStack()
-        for t in (self.wallet_tab, self.profile_tab):
+        for t in (self.wallet_tab, self.swap_tab, self.profile_tab):
             self.tabs.addWidget(t)
 
         nav = QFrame()
@@ -992,13 +998,13 @@ class HomePage(QWidget):
     NAV_SWAP = 1
 
     def _nav_clicked(self, index: int) -> None:
-        """Wallet (0) dan Profil (2) berpindah tab; Swap (1) membuka layar penuh lalu menu kembali ke tab sebelumnya."""
+        self._go(index)
+
+    def _go(self, index: int) -> None:
         if index == self.NAV_SWAP:
-            self._nav_group.button(self._current_nav).setChecked(True)
-            self.swapRequested.emit()
-            return
+            self.swapTabShown.emit()           # siapkan isi tab dulu, baru digeser masuk
         self._current_nav = index
-        self.tabs.slide_to(0 if index == 0 else 1)
+        self.tabs.slide_to(index)
 
     def refresh(self) -> None:
         self.wallet_tab.refresh()
@@ -1010,5 +1016,4 @@ class HomePage(QWidget):
 
     def show_tab(self, index: int) -> None:
         self._nav_group.button(index).setChecked(True)
-        self._current_nav = index
-        self.tabs.slide_to(0 if index == 0 else 1)
+        self._go(index)

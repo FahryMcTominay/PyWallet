@@ -65,7 +65,7 @@ dites tanpa layar (`tests/test_vault.py`), dan kamu bisa mengubah tampilan tanpa
 | `ui/history_dialog.py` | Dialog Riwayat: daftar transaksi, status, klik untuk buka explorer |
 | `ui/send_dialog.py` | Layar Kirim: form -> tinjau + password -> status transaksi |
 | `swap.py` | Swap: kutipan Uniswap V3, approve, calldata, rencana (tanpa UI) |
-| `ui/swap_screen.py` | Layar Swap: form -> tinjau + password -> [izin] -> swap -> status |
+| `ui/swap_screen.py` | Isi Swap: form -> tinjau + password -> [izin] -> swap -> status (`SwapScreen`), dan `SwapTab`, pembungkus yang menjadikannya tab ketiga di `HomePage` |
 | `ui/dialogs.py` | Kotak dialog kecil (password, buat wallet, impor, ganti nama, hapus) + `ScreenBase`, kerangka layar penuh dengan tombol ← |
 | `ui/widgets.py` | Komponen kecil yang dipakai ulang (avatar, kartu, tombol bulat, QR, animasi geser) |
 | `ui/theme.py` | Semua warna dan gaya (QSS, mirip CSS) |
@@ -319,7 +319,7 @@ di `rpc.py`, hanya saja memakai pemilih fungsi `transfer`.
 Swap = menukar token A dengan token B lewat **kontrak router** DEX. Tidak ada pihak yang mencocokkan pembeli
 dan penjual; kontrak memakai *kolam likuiditas* (pool) dan rumus harga. Aplikasi memanggil kontrak **langsung lewat
 RPC**, tanpa API pihak ketiga. DEX dibuat sebagai "penyedia" (`DexProvider` di `swap.py`): sekarang Uniswap V3 di
-Sepolia; PancakeSwap V3 adalah fork dengan antarmuka yang sama, jadi menambahnya cukup menambah alamat kontrak.
+Ethereum, Base, dan Sepolia; PancakeSwap V3 adalah fork dengan antarmuka yang sama, jadi menambahnya cukup menambah alamat kontrak.
 ```
 1. Kutipan harga:   QuoterV2.quoteExactInputSingle(A, B, jumlah, feeTier)   (hanya membaca; 4 fee tier, diambil terbaik)
 2. Izin (approve):  tokenA.approve(router, jumlahA)                          (transaksi 1, hanya jika A bukan ETH)
@@ -334,6 +334,9 @@ Sepolia; PancakeSwap V3 adalah fork dengan antarmuka yang sama, jadi menambahnya
   swap itu** (bukan tak terbatas), jadi izin lama tidak menggantung.
 - **Thread**: kutipan, estimasi gas, kirim, dan menunggu blok jalan di thread kerja; penandatanganan (butuh SQLite
   di Vault) selalu di thread utama. Alurnya dirangkai dengan signal `_step` di `SwapScreen`.
+- **Perbandingan harga pasar** (`market_deviation_pct`): hasil kutipan dibanding harga Binance/CoinGecko. Selisih besar
+  berarti kolam tipis atau token tidak wajar (honeypot/palsu); di atas 3% aplikasi meminta konfirmasi tambahan.
+- **Token "aneh"**: USDT di Ethereum menolak `approve` bila izin lama belum nol, jadi izin direset ke 0 lebih dulu.
 - Harga lebih tua dari 45 detik diambil ulang sebelum menandatangani. Hanya kolam langsung (tanpa rute lewat token
   perantara); jika tidak ada kolam, aplikasi memberi tahu.
 

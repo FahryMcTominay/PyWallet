@@ -41,6 +41,11 @@ class PriceService:
         self._id_quote_cache: dict[str, tuple[float, Quote | None]] = {}
         self._id_negative: dict[tuple[str, str], float] = {}
         self._lookup_pause_until = 0.0
+        self.coingecko_key = ""          # key Demo opsional; diisi dari thread utama (Vault), dibaca di thread kerja
+
+    def _cg(self, params: dict[str, str]) -> dict[str, str]:
+        """Tambahkan key CoinGecko Demo (bila ada) sebagai parameter query resmi `x_cg_demo_api_key`."""
+        return {**params, "x_cg_demo_api_key": self.coingecko_key} if self.coingecko_key else params
 
     def _get(self, path: str, params: dict[str, str]) -> Any:
         last: Exception | None = None
@@ -87,8 +92,8 @@ class PriceService:
         try:
             data = self.http.get_json(
                 COINGECKO_COIN_URL.format(platform=platform, address=address),
-                {"localization": "false", "tickers": "false", "market_data": "false",
-                 "community_data": "false", "developer_data": "false", "sparkline": "false"},
+                self._cg({"localization": "false", "tickers": "false", "market_data": "false",
+                          "community_data": "false", "developer_data": "false", "sparkline": "false"}),
             )
         except HttpError as exc:
             # 404 = memang tidak terdaftar. Selain itu (429 rate limit, 5xx, timeout) hanya gangguan sementara.
@@ -186,7 +191,7 @@ class PriceService:
         try:
             data = self.http.get_json(
                 COINGECKO_SIMPLE_URL,
-                {"ids": ",".join(stale), "vs_currencies": "usd", "include_24hr_change": "true"},
+                self._cg({"ids": ",".join(stale), "vs_currencies": "usd", "include_24hr_change": "true"}),
             )
             if not isinstance(data, dict):
                 raise TypeError("respons bukan objek")

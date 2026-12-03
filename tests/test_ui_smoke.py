@@ -383,7 +383,7 @@ def test_tab_switch_slides_and_settles(app, ready_vault, make_window):
     win.home._nav_group.button(2).click()            # Profil
     assert tabs.is_animating()
     QTest.qWait(tabs.DURATION_MS + 150)
-    assert not tabs.is_animating() and tabs.currentIndex() == 1
+    assert not tabs.is_animating() and tabs.currentIndex() == 2
     assert tabs.currentWidget().pos().x() == 0 and tabs.currentWidget().isVisible()
     assert not win.home.wallet_tab.isVisible()
     win.home._nav_group.button(0).click()            # klik beruntun: tidak boleh macet
@@ -614,22 +614,53 @@ def test_primary_buttons_keep_theme_color_inside_screens(app):
     scr.close()
 
 
-def test_bottom_nav_swap_opens_swap_screen_and_keeps_current_tab(app, ready_vault, make_window, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_bottom_nav_swap_is_a_real_sliding_tab(app, ready_vault, make_window):
+    v = ready_vault
+    v.create_wallet("Utama", HARDHAT_MNEMONIC, PW)
+    win = make_window(v)
+    win.start()
+    win._enter_app()
+    home = win.home
+    assert home.tabs.count() == 3 and home.tabs.widget(1) is home.swap_tab
+    home._nav_group.button(1).click()                            # menu bawah "Swap"
+    assert home.tabs.currentIndex() == 1 and home._nav_group.button(1).isChecked()
+    assert win.screens.screen is None                            # bukan layar overlay
+    home._nav_group.button(2).click()
+    assert home.tabs.currentIndex() == 2
+    home._nav_group.button(0).click()
+    assert home.tabs.currentIndex() == 0
+
+
+def test_token_logos_only_for_builtin_or_official_addresses(app):
+    from pywallet.tokens import TOKENS, make_custom_token
+    from pywallet.ui.widgets import token_logo, token_logo_symbol
+
+    for net in ("ethereum", "base", "sepolia"):
+        for t in TOKENS[net]:
+            sym = token_logo_symbol(t)
+            assert sym == (t.symbol if t.symbol in {"USDC", "USDT", "WETH", "LINK", "WBTC"} else None)
+            if sym:
+                assert token_logo(sym) is not None and not token_logo(sym).isNull()
+    fake_usdt = make_custom_token("ethereum", "0x" + "11" * 20, "USDT", "Tether (palsu)", 6)
+    assert token_logo_symbol(fake_usdt) is None                       # token kustom bernama USDT tidak boleh memakai logo asli
+    bnb = make_custom_token("ethereum", "0xB8c77482e45F1F44dE1745F52C74426C631bDD52", "BNB", "BNB", 18)
+    assert token_logo_symbol(bnb) == "BNB" and token_logo("BNB") is not None
+
+
+def test_profile_dev_options_opens_screen_and_cg_key_reaches_price_service(app, ready_vault, make_window):
+    from pywallet.ui.dev_options import DevOptionsScreen
 
     v = ready_vault
     v.create_wallet("Utama", HARDHAT_MNEMONIC, PW)
     win = make_window(v)
     win.start()
     win._enter_app()
-    opened = []
-    monkeypatch.setattr(win, "swap_tokens", lambda: opened.append(1))
-    win.home.swapRequested.disconnect()
-    win.home.swapRequested.connect(win.swap_tokens)
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
-    win.home._nav_group.button(1).click()                       # menu bawah "Swap"
-    assert opened == [1]
-    assert win.home._nav_group.button(0).isChecked()            # menu tetap di Wallet, tidak pindah ke tab kosong
-    win.home._nav_group.button(2).click()
-    win.home._nav_group.button(1).click()
-    assert opened == [1, 1] and win.home._nav_group.button(2).isChecked()
+    win.home.profile_tab.dev_btn.click()
+    scr = win.screens.screen
+    assert isinstance(scr, DevOptionsScreen)
+    scr.coingecko.field.edit.setText("CG-key_1")
+    scr.coingecko.save()
+    scr.back_btn.click()
+    assert win.screens.screen is None and "1 API terpasang" in win.home.profile_tab.dev_btn.text()
+    win.home.wallet_tab.reload_tokens()
+    assert win.home.wallet_tab.service.prices.coingecko_key == "CG-key_1"

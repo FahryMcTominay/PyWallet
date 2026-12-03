@@ -22,6 +22,7 @@ OTHER = "0x" + "12" * 20
 SCAM = "0x" + "99" * 20
 USDC = TOKENS["sepolia"][1].address
 UNKNOWN = "0x" + "77" * 20
+ROUTER = "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
 H1, H2, H3, H4, H5, H6 = ("0x" + c * 64 for c in "123456")
 
 
@@ -78,7 +79,26 @@ def test_merge_drops_contract_call_that_has_token_transfer():
                           tx_row(H2, ME, OTHER, 0, inp="0x095ea7b3" + "0" * 128)], ME, "sepolia")
     transfers, _ = H.parse_tokentx([tok_row(H1, ME, OTHER, 1_000_000)], ME, "sepolia", set())
     merged = H.merge("sepolia", txs, transfers)
-    assert sorted((i.tx_hash, i.direction) for i in merged) == sorted([(H1, "out"), (H2, "call")])
+    assert sorted((i.tx_hash, i.direction) for i in merged) == [(H1, "out")]     # panggilan kontrak berhasil disembunyikan
+
+
+def test_merge_shows_native_coin_received_via_swap_unwrap():
+    """USDC -> ETH: router mengirim ETH lewat transaksi internal, tercatat sebagai 'token' tanpa simbol."""
+    txs = H.parse_txlist([tx_row(H1, ME, ROUTER, 0, inp="0x5ae401dc" + "0" * 128)], ME, "sepolia")
+    transfers, _ = H.parse_tokentx([tok_row(H1, ROUTER, ME, 15_700_000_000_000_000, contract=UNKNOWN, sym="", dec=18)], ME, "sepolia", set())
+    assert transfers[0].symbol == "?" and not transfers[0].known_token
+    merged = H.merge("sepolia", txs, transfers)
+    assert len(merged) == 1                                                       # panggilan kontraknya tidak ditampilkan
+    it = merged[0]
+    assert (it.direction, it.symbol, it.known_token, it.token_address) == ("in", "ETH", True, None)
+    assert it.amount == Decimal("0.0157")
+
+
+def test_merge_keeps_failed_contract_call_and_unrelated_unknown_tokens():
+    failed = H.parse_txlist([tx_row(H1, ME, ROUTER, 0, inp="0x5ae401dc" + "0" * 128, err="1")], ME, "sepolia")
+    assert [i.direction for i in H.merge("sepolia", failed, [])] == ["call"]
+    airdrop, _ = H.parse_tokentx([tok_row(H2, OTHER, ME, 5, contract=UNKNOWN, sym="")], ME, "sepolia", set())
+    assert H.merge("sepolia", [], airdrop)[0].symbol == "?"                       # tanpa panggilan kontrak milikmu: tetap "tidak dikenal"
 
 
 # --------------------------------------------------------------------------
@@ -219,9 +239,9 @@ def test_history_dialog_renders_rows_and_updates_status(qapp, tmp_path, monkeypa
                                tok_row(H5, SCAM, ME, 0)]}, FakeSendChain(receipt_status=1))
     dlg = HistoryDialog(v, svc, wallet, "testnet", run_in_thread=False)
     rows = dlg.findChildren(HistoryRow)
-    assert len(rows) == 4
+    assert len(rows) == 3                                  # approve (panggilan kontrak) tidak ditampilkan
     texts = " ".join(lbl.text() for r in rows for lbl in r.findChildren(type(dlg.status)))
-    assert "Diterima" in texts and "Panggilan kontrak" in texts and "Terkirim" in texts
+    assert "Diterima" in texts and "Panggilan kontrak" not in texts and "Terkirim" in texts
     assert "Token tidak dikenal" in texts                  # token airdrop asing ditandai
     assert "disembunyikan" in dlg.note.text()              # transfer nol disembunyikan
     assert v.list_sent_txs(ME)[0].status == "success"      # status 'menunggu' diperbarui dari receipt
@@ -398,8 +418,8 @@ def test_error_text_never_contains_the_api_key():
     assert "secret" not in H.reason_of(exc2)
 
 
-def test_api_key_dialog_and_profile_button(qapp, tmp_path):
-    from pywallet.ui.history_dialog import ApiKeyDialog
+def test_dev_options_screen_and_profile_button(qapp, tmp_path):
+    from pywallet.ui.dev_options import DevOptionsScreen
     from pywallet.ui.pages import ProfileTab
 
     v = Vault(Database(tmp_path / "k.db"))
@@ -407,25 +427,36 @@ def test_api_key_dialog_and_profile_button(qapp, tmp_path):
     v.import_mnemonic("Utama", "test test test test test test test test test test test junk", PW)
     tab = ProfileTab(v)
     tab.refresh()
-    assert "belum diatur" in tab.api_btn.text()
+    assert tab.dev_btn.text() == "Opsi Pengembang"
 
-    dlg = ApiKeyDialog(v)
-    dlg.field.edit.setText("bad key!")
-    dlg._save()
-    assert not dlg.changed and not dlg.err.isHidden() and v.get_history_api_key() == ""
-    dlg.field.edit.setText("proapi_ok-1")
-    dlg._save()
-    assert dlg.changed and v.get_history_api_key() == "proapi_ok-1"
+    dlg = DevOptionsScreen(v)
+    bs, cg = dlg.blockscout, dlg.coingecko
+    bs.field.edit.setText("bad key!")
+    bs.save()
+    assert not bs.err.isHidden() and v.get_history_api_key() == ""
+    bs.field.edit.setText("proapi_ok-1")
+    bs.save()
+    assert v.get_history_api_key() == "proapi_ok-1" and "tersimpan" in bs.state.text() and not bs.remove_btn.isHidden()
+    assert not dlg.prices_changed                                     # key Blockscout tidak memengaruhi harga
+
+    cg.field.edit.setText("CG-abc123_X")
+    cg.save()
+    assert v.get_coingecko_api_key() == "CG-abc123_X" and dlg.prices_changed
+    cg.field.edit.setText("a b&c=d")
+    cg.save()
+    assert not cg.err.isHidden() and v.get_coingecko_api_key() == "CG-abc123_X"      # tidak valid: key lama tetap
     tab.refresh()
-    assert "terpasang" in tab.api_btn.text()
+    assert "2 API terpasang" in tab.dev_btn.text()
 
-    dlg2 = ApiKeyDialog(v)
-    assert not dlg2.remove_btn.isHidden()
-    dlg2._remove()
-    assert v.get_history_api_key() == ""
-    dlg.deleteLater()
-    dlg2.deleteLater()
-    tab.deleteLater()
+    dlg2 = DevOptionsScreen(v)
+    assert not dlg2.blockscout.remove_btn.isHidden() and not dlg2.coingecko.remove_btn.isHidden()
+    dlg2.blockscout.remove()
+    dlg2.coingecko.remove()
+    assert v.get_history_api_key() == "" and v.get_coingecko_api_key() == ""
+    tab.refresh()
+    assert tab.dev_btn.text() == "Opsi Pengembang"
+    for w in (dlg, dlg2, tab):
+        w.deleteLater()
 
 
 def test_history_dialog_hints_about_api_key_on_429(qapp, tmp_path):

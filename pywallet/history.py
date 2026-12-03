@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Sequence
 
@@ -145,8 +145,18 @@ def merge(network: str, txs: list[HistoryItem], transfers: list[HistoryItem]) ->
     # Itu duplikat dari transaksi biasa (hash, arah, dan jumlah sama), jadi dibuang.
     native = {(t.tx_hash, t.direction, t.amount) for t in txs if t.direction != DIR_CALL}
     transfers = [t for t in transfers if not (t.symbol == "?" and (t.tx_hash, t.direction, t.amount) in native)]
-    transfer_hashes = {t.tx_hash for t in transfers}
-    kept = [t for t in txs if not (t.direction == DIR_CALL and t.status == ST_SUCCESS and t.tx_hash in transfer_hashes)]
+    # Swap ke koin native (mis. USDC -> ETH): router mengirim ETH lewat transaksi internal, yang oleh explorer dicatat
+    # sebagai "token" tanpa simbol pada transaksi panggilan kontrak milikmu. Itu sebenarnya koin native yang masuk.
+    call_hashes = {t.tx_hash for t in txs if t.direction == DIR_CALL}
+    native_symbol = NETWORKS[network].native_symbol
+    transfers = [
+        replace(t, symbol=native_symbol, known_token=True, token_address=None)
+        if (t.symbol == "?" and t.direction == DIR_IN and t.tx_hash in call_hashes) else t
+        for t in transfers
+    ]
+    # Panggilan kontrak yang berhasil tidak ditampilkan (approve, swap, dll.). Hasilnya sudah tampak sebagai
+    # transfer aset; yang gagal tetap muncul karena biaya gasnya tetap terpotong.
+    kept = [t for t in txs if not (t.direction == DIR_CALL and t.status == ST_SUCCESS)]
     return kept + transfers
 
 

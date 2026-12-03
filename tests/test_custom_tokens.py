@@ -186,9 +186,11 @@ class FakeCoinGecko:
         self.platform = platform
         self.coin_calls: list[str] = []
         self.simple_calls: list[list[str]] = []
+        self.params_seen: list[dict] = []
 
     def install(self, fake):
         def coin(url, params):
+            self.params_seen.append(dict(params))
             addr = url.removeprefix(CG_COIN).lower()
             self.coin_calls.append(addr)
             if addr not in self.listed:
@@ -196,6 +198,7 @@ class FakeCoinGecko:
             return {"id": self.listed[addr][0], "platforms": {self.platform: addr}}
 
         def simple(url, params):
+            self.params_seen.append(dict(params))
             ids = params["ids"].split(",")
             self.simple_calls.append(ids)
             by_id = {v[0]: v for v in self.listed.values()}
@@ -473,3 +476,19 @@ def test_many_tokens_get_resolved_over_successive_loads_and_prices_then_persist(
     priced = {r.token.symbol for r in snap.rows if r.token.custom and r.price_usd}
     assert len(known) == 7 and priced == {f"T{i}" for i in range(1, 8)}       # semua akhirnya berharga
     assert len(cg.coin_calls) == 7                                            # tiap token dicari ID-nya sekali saja
+
+
+def test_coingecko_demo_key_is_sent_only_when_set():
+    a = make_custom_token("ethereum", NEAR, "NEAR", "NEAR Protocol", 24)
+    fake = mainnet_fake(near_chain())
+    cg = FakeCoinGecko({NEAR: ("near", 2.5, 1.0)}).install(fake)
+    PortfolioService(fake).load(ADDR, "mainnet", [a])
+    assert cg.params_seen and all("x_cg_demo_api_key" not in p for p in cg.params_seen)      # tanpa key: tidak ada parameter
+
+    fake2 = mainnet_fake(near_chain())
+    cg2 = FakeCoinGecko({NEAR: ("near", 2.5, 1.0)}).install(fake2)
+    svc = PortfolioService(fake2)
+    svc.prices.coingecko_key = "CG-abc123"
+    snap = svc.load(ADDR, "mainnet", [make_custom_token("ethereum", NEAR, "NEAR", "NEAR Protocol", 24)])
+    assert cg2.params_seen and all(p.get("x_cg_demo_api_key") == "CG-abc123" for p in cg2.params_seen)
+    assert [r.price_usd for r in snap.rows if r.token.custom] == [2.5]

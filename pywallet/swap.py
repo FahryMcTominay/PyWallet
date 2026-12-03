@@ -31,6 +31,10 @@ DEFAULT_SLIPPAGE_BPS = 50                                      # 0,5%
 MAX_SLIPPAGE_BPS = 5000                                        # 50%
 WARN_SLIPPAGE_BPS = 500                                        # di atas 5% diberi peringatan
 SLIPPAGE_PRESETS_BPS = (50, 100, 300)
+DEVIATION_NOTE_PCT = 1.0                                       # selisih dari harga pasar: catatan kuning
+DEVIATION_WARN_PCT = 3.0                                       # di atas ini: peringatan merah + wajib centang konfirmasi
+# Token yang menolak approve() bila izin lama belum nol (mis. USDT di Ethereum): izin direset ke 0 dulu.
+RESET_ALLOWANCE_TOKENS = frozenset({"0xdac17f958d2ee523a2206206994597c13d831ec7"})
 DEADLINE_SECONDS = 20 * 60
 QUOTE_MAX_AGE = 45                                             # detik; harga lebih tua dari ini diperbarui dulu
 ROUTER_GAS_OVERHEAD = 100_000                                  # tambahan di atas estimasi pool untuk tampilan biaya
@@ -69,6 +73,24 @@ class DexProvider:
 
 # Alamat resmi dari dokumentasi Uniswap (developers.uniswap.org -> V3 deployments), diperiksa 2026-10.
 PROVIDERS: dict[str, tuple[DexProvider, ...]] = {
+    "ethereum": (
+        DexProvider(
+            key="uniswap-v3", name="Uniswap V3", network="ethereum",
+            router="0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+            quoter="0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+            factory="0x1F98431c8aD98523631AE4a59f267346ea31F984",
+            weth="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+        ),
+    ),
+    "base": (
+        DexProvider(
+            key="uniswap-v3", name="Uniswap V3", network="base",
+            router="0x2626664c2603336E57B271c5C0b26F421741e481",
+            quoter="0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
+            factory="0x33128a8fC17869897dcE68Ed026d694621f6FDfD",
+            weth="0x4200000000000000000000000000000000000006",
+        ),
+    ),
     "sepolia": (
         DexProvider(
             key="uniswap-v3", name="Uniswap V3", network="sepolia",
@@ -265,6 +287,22 @@ class SwapPlan:
 
     def approve_calldata(self) -> str:
         return encode_approve(self.provider.router, self.amount_in)      # izin sebesar jumlah ini saja, bukan tak terbatas
+
+
+def market_deviation_pct(sell_units: Decimal, sell_price: float | None, buy_units: Decimal, buy_price: float | None) -> float | None:
+    """Berapa persen hasil kutipan LEBIH SEDIKIT daripada harga pasar (negatif = lebih baik). None bila harga tak ada.
+
+    Selisih ini mencakup fee pool (mis. 0,3%) dan dampak harga pada kolam; angka besar berarti kolam tipis atau harga
+    tidak wajar (token palsu, kolam yang dimanipulasi)."""
+    if not sell_price or not buy_price or sell_units <= 0:
+        return None
+    fair = float(sell_units) * sell_price
+    got = float(buy_units) * buy_price
+    return (1 - got / fair) * 100
+
+
+def needs_allowance_reset(token: Token, allowance: int) -> bool:
+    return allowance > 0 and (token.address or "").lower() in RESET_ALLOWANCE_TOKENS
 
 
 def friendly_swap_error(exc: Exception) -> str:

@@ -46,7 +46,12 @@ def test_provider_addresses_are_valid_checksums():
         for a in (p.router, p.quoter, p.factory, p.weth):
             assert swap._addr(a) == a
     assert PROV.weth == WETH.address                      # WETH uji di daftar token = WETH milik DEX
-    assert swap.swap_networks(("ethereum", "sepolia", "base")) == ("sepolia",)
+    assert swap.swap_networks(("ethereum", "sepolia", "base")) == ("ethereum", "sepolia", "base")
+    assert swap.swap_networks(("polygon",)) == ()
+    for net in ("ethereum", "base"):                                   # mainnet: alamat WETH/router/quoter sesuai jaringannya
+        p = swap.providers_for(net)[0]
+        assert p.network == net and len({p.router, p.quoter, p.factory, p.weth}) == 4
+        assert swap._addr(p.weth) == p.weth
 
 
 @pytest.mark.parametrize("text,bps", [("0.5", 50), ("0,5", 50), (" 1 % ", 100), ("3", 300), ("0.01", 1), ("50", 5000)])
@@ -363,9 +368,13 @@ def test_screen_back_and_close(qapp, vault, wallet):
     assert done == [0]
 
 
-def test_screen_without_balance_shows_hint(qapp, vault, wallet):
-    scr = make_screen(vault, wallet, chain_(), rows=[AssetRow(ETH, Decimal(0), None, None)])
-    assert not scr._sell_rows and not hasattr(scr, "balance_lbl")          # hanya pesan + tombol Tutup
+def test_screen_without_balance_still_opens_and_explains(qapp, vault, wallet):
+    scr = make_screen(vault, wallet, chain_(), rows=[AssetRow(ETH, Decimal(0), None, None), AssetRow(USDC, None, None, None)])
+    assert scr.sell_combo.count() == 2 and scr.next_btn is not None          # form tetap bisa dilihat
+    assert not scr._has_funds
+    scr.amount_edit.setText("0.1")
+    scr._on_next()
+    assert "tidak cukup" in scr.form_err.text() and scr.pages.currentIndex() == 0
 
 
 def test_lobby_trade_button(tmp_path, monkeypatch, qapp):
@@ -392,11 +401,162 @@ def test_lobby_trade_button(tmp_path, monkeypatch, qapp):
     wt = win.home.wallet_tab
     shown = []
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    st = win.home.swap_tab
     wt.set_mode("mainnet")
-    wt.swapRequested.emit()
-    assert win.screens.screen is None and shown and "Sepolia" in shown[0]       # mainnet belum didukung: penjelasan
+    wt.swapRequested.emit()                                                      # Trade -> pindah ke tab Swap
+    assert win.home.tabs.currentIndex() == 1 and win.screens.screen is None      # tab biasa, bukan layar overlay
+    assert isinstance(st.screen, SwapScreen) and st.key is not None              # mainnet (Ethereum/Base) didukung
+    assert not st.screen.back_btn.isVisibleTo(st.screen)                         # tab: tanpa tombol ←
+    st.screen.reject()                                                           # Batal -> kembali ke Wallet
+    assert win.home.tabs.currentIndex() == 0 and win.home._nav_group.button(0).isChecked()
     wt.set_mode("testnet")
     wt.swapRequested.emit()
-    assert isinstance(win.screens.screen, SwapScreen)
-    win.screens.screen.back_btn.click()
-    assert win.screens.screen is None
+    assert isinstance(st.screen, SwapScreen) and win.screens.screen is None
+
+
+# --------------------------------------------------------------------------
+# Mainnet: harga pasar, konfirmasi, reset izin
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("sell,sp,buy,bp,expected", [
+    (Decimal("1"), 3000.0, Decimal("2970"), 1.0, 1.0),          # 1% lebih sedikit
+    (Decimal("1"), 3000.0, Decimal("3030"), 1.0, -1.0),         # 1% lebih baik
+    (Decimal("1"), None, Decimal("3000"), 1.0, None),
+    (Decimal("1"), 3000.0, Decimal("3000"), None, None),
+    (Decimal("0"), 3000.0, Decimal("3000"), 1.0, None),
+])
+def test_market_deviation(sell, sp, buy, bp, expected):
+    got = swap.market_deviation_pct(sell, sp, buy, bp)
+    assert (got is None) if expected is None else got == pytest.approx(expected)
+
+
+def test_allowance_reset_only_for_quirky_tokens():
+    usdt = TOKENS["ethereum"][1]
+    assert swap.needs_allowance_reset(usdt, 5) and not swap.needs_allowance_reset(usdt, 0)
+    assert not swap.needs_allowance_reset(TOKENS["ethereum"][2], 5)           # USDC: tidak perlu
+
+
+def make_main_screen(vault, wallet, chain, network, rows):
+    from pywallet.ui.swap_screen import SwapScreen
+    net = NETWORKS[network]
+    fake = FakeHttp()
+    fake.post_handlers[net.rpc_urls[0]] = chain.handler
+    scr = SwapScreen(vault, PortfolioService(fake), wallet, rows)
+    scr.run_in_thread = False
+    return scr
+
+
+def eth_chain(**kw) -> FakeDexChain:
+    prov = swap.providers_for("ethereum")[0]
+    return FakeDexChain(quoter=prov.quoter, chain_id=1, **kw)
+
+
+def eth_rows(eth_price=3000.0):
+    e, usdt, usdc = TOKENS["ethereum"][0], TOKENS["ethereum"][1], TOKENS["ethereum"][2]
+    return [AssetRow(e, Decimal("1"), eth_price, None), AssetRow(usdt, Decimal("100"), 1.0, None),
+            AssetRow(usdc, Decimal("0"), 1.0, None)]
+
+
+def test_mainnet_review_shows_market_comparison_and_gas_usd(qapp, vault, wallet):
+    # 0,01 ETH ($30) -> 29,9 USDC: hanya 0,33% di bawah harga pasar
+    chain = eth_chain(pools={500: 29_900_000})
+    scr = make_main_screen(vault, wallet, chain, "ethereum", eth_rows())
+    pick(scr.sell_combo, "ETH")
+    pick(scr.buy_combo, "USDC")
+    scr.amount_edit.setText("0.01")
+    scr._on_next()
+    assert scr.pages.currentIndex() == 1
+    text = scr.summary_text()
+    assert "Ethereum" in text and "lebih sedikit dari harga pasar" in text and "≈ $" in text and "testnet" not in text.lower()
+    assert scr.confirm_box.isHidden() and scr.swap_btn.isEnabled()            # selisih kecil: tanpa konfirmasi tambahan
+    assert scr.warn_box.text().startswith("Ini jaringan utama")
+
+
+def test_mainnet_big_price_gap_requires_confirmation(qapp, vault, wallet):
+    chain = eth_chain(pools={500: 25_000_000})                                # $25 untuk $30: 16,7% lebih sedikit
+    scr = make_main_screen(vault, wallet, chain, "ethereum", eth_rows())
+    pick(scr.sell_combo, "ETH")
+    pick(scr.buy_combo, "USDC")
+    scr.amount_edit.setText("0.01")
+    scr._on_next()
+    assert "PERINGATAN" in scr.warn_box.text() and not scr.confirm_box.isHidden()
+    assert not scr.swap_btn.isEnabled()
+    scr.pw_field.edit.setText(PW)
+    scr.swap_btn.click()                                                       # tombol nonaktif: tidak ada yang terkirim
+    assert chain.sent == []
+    scr.confirm_box.setChecked(True)
+    assert scr.swap_btn.isEnabled()
+    scr.pw_field.edit.setText(PW)
+    scr.swap_btn.click()
+    assert len(chain.sent) == 1 and scr.sent_hash is not None
+
+
+def test_mainnet_missing_market_price_warns_but_allows(qapp, vault, wallet):
+    chain = eth_chain(pools={500: 29_900_000})
+    rows = eth_rows()
+    rows[2] = AssetRow(rows[2].token, Decimal("0"), None, None)               # USDC tanpa harga
+    scr = make_main_screen(vault, wallet, chain, "ethereum", rows)
+    pick(scr.sell_combo, "ETH")
+    pick(scr.buy_combo, "USDC")
+    scr.amount_edit.setText("0.01")
+    scr._on_next()
+    assert "tidak bisa dibandingkan" in scr.summary_text().lower() and "tidak tersedia" in scr.warn_box.text()
+    assert scr.confirm_box.isHidden() and scr.swap_btn.isEnabled()
+
+
+def test_usdt_with_old_allowance_resets_to_zero_then_approves_then_swaps(qapp, vault, wallet):
+    chain = eth_chain(pools={500: 33 * 10**15}, allowance=40)                 # izin lama 40 < 100 USDT; 100 USDT ≈ 0,033 ETH
+    chain.approve_sets_allowance = False
+    scr = make_main_screen(vault, wallet, chain, "ethereum", eth_rows())
+    pick(scr.sell_combo, "USDT")
+    pick(scr.buy_combo, "ETH")
+    scr.amount_edit.setText("100")
+    scr._on_next()
+    assert scr.pages.currentIndex() == 1
+    scr.pw_field.edit.setText(PW)
+    scr.swap_btn.click()
+    assert len(chain.sent) == 3
+    amounts = []
+    for raw in chain.sent[:2]:
+        f = decode_sent(raw)
+        assert f["data"].hex().startswith(swap.SEL_APPROVE)
+        amounts.append(decode(["address", "uint256"], bytes(f["data"])[4:])[1])
+    assert amounts == [0, 100_000_000]                                       # reset ke 0, lalu izin sebesar jumlah swap
+    assert decode_sent(chain.sent[2])["data"].hex().startswith(swap.SEL_MULTICALL)
+    assert "Berhasil" in scr.status_title.text()
+
+
+def test_swap_tab_repeated_visits_keep_single_form_and_stay_on_swap(tmp_path, qapp):
+    """Wallet -> Swap -> Wallet -> Swap, dan Profil -> Swap: satu form saja dan tetap di tab Swap."""
+    from PySide6.QtTest import QTest
+
+    from pywallet.avatars import AvatarStore
+    from pywallet.db import Database
+    from pywallet.ui.main_window import MainWindow
+    from pywallet.ui.swap_screen import SwapScreen
+
+    from .fakes import FakeSendChain, install_standard
+    from .test_send import FAST_KDF
+    from pywallet.vault import Vault
+    from pywallet.wallet_core import generate_mnemonic
+
+    v = Vault(Database(tmp_path / "w.db"))
+    v.setup_master_password(PW, kdf=FAST_KDF)
+    v.create_wallet("Utama", generate_mnemonic(), PW)
+    fake = FakeHttp()
+    fake.post_handlers[NET.rpc_urls[0]] = FakeSendChain(native_wei=3 * 10**18).handler
+    install_standard(fake)
+    win = MainWindow(v, service=PortfolioService(fake), avatar_store=AvatarStore(tmp_path / "av"), async_loading=False)
+    win.start()
+    win._enter_app()
+    win.show()
+    home = win.home
+    st = home.swap_tab
+    for first in (0, 2, 0):                                   # asal: Wallet, Profil, Wallet
+        home._nav_group.button(first).click()
+        QTest.qWait(home.tabs.DURATION_MS + 100)
+        home._nav_group.button(1).click()
+        QTest.qWait(home.tabs.DURATION_MS + 100)
+        assert home.tabs.currentIndex() == 1 and home._nav_group.button(1).isChecked()
+        assert st.layout().count() == 1                       # hanya satu layar di dalam tab
+        assert len(st.findChildren(SwapScreen)) == 1
+    win.close()
